@@ -87,12 +87,15 @@
 <div class="tabbar" class:mac={isMac} data-tauri-drag-region>
   <button
     type="button"
-    class="ws-chip"
+    class="brand-btn"
     onclick={onOpenWorkspaces}
-    title="Ganti atau kelola Workspace"
+    title={`Workspace: ${activeWorkspace?.name ?? "Umum"} (klik untuk ganti)`}
+    aria-label="Workspace SantWeb"
   >
-    <span class="ws-dot"></span>
-    <span>{activeWorkspace?.name ?? "Umum"}</span>
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+      <circle cx="12" cy="12" r="5.6" fill="currentColor" />
+      <ellipse cx="12" cy="12" rx="10.2" ry="3.5" transform="rotate(-24 12 12)" stroke="currentColor" stroke-width="1.65" />
+    </svg>
   </button>
 
   <div class="tabs-scroll" role="tablist" aria-label="Tab Browser">
@@ -125,24 +128,19 @@
         ondrop={(e) => handleDrop(e, tab.id)}
         ondragend={handleDragEnd}
       >
-        <span class="tab-leading">
-          {#if tab.is_loading}
-            <span class="spinner" aria-hidden="true"></span>
-          {:else if tab.is_hibernated}
-            <span class="sleep-tag" title="Tab dihibernasi untuk hemat RAM">zZ</span>
-          {:else if tab.is_private}
-            <span class="priv-dot" title="Tab Privat"></span>
-          {:else if tab.url === START_PAGE_URL}
-            <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" class="star-mini">
-              <path d="M12 2.5 14.3 9.7 21.5 12 14.3 14.3 12 21.5 9.7 14.3 2.5 12 9.7 9.7 12 2.5Z" />
-            </svg>
-          {:else}
-            <span class="site-dot"></span>
-          {/if}
+        {#if tab.is_loading}
+          <span class="spinner" aria-hidden="true"></span>
+        {:else if tab.is_hibernated}
+          <span class="sleep-tag" title="Tab dihibernasi (0 MB RAM)">zZ</span>
+        {:else if tab.is_private}
+          <span class="priv-dot" title="Tab Privat"></span>
+        {/if}
+
+        <span class="tab-title">
+          {tab.is_pinned ? tab.title.slice(0, 10) : tab.title}
         </span>
 
         {#if !tab.is_pinned}
-          <span class="tab-title">{tab.title}</span>
           <button
             type="button"
             class="tab-close"
@@ -155,8 +153,6 @@
           >
             ×
           </button>
-        {:else}
-          <span class="tab-title pinned-title">{tab.title.slice(0, 10)}</span>
         {/if}
       </div>
     {/each}
@@ -165,28 +161,17 @@
   <div class="tabbar-actions">
     <button
       type="button"
-      class="tab-icon-btn"
+      class="add-tab-btn"
       onclick={() => onCreateTab(false)}
       title="Tab Baru (⌘T)"
       aria-label="Tab Baru"
     >
       +
     </button>
-    <button
-      type="button"
-      class="tab-icon-btn private-btn"
-      onclick={() => onCreateTab(true)}
-      title="Tab Privat Baru (⇧⌘N)"
-      aria-label="Tab Privat"
-    >
-      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z" />
-      </svg>
-    </button>
     {#if closedTabsCount > 0}
       <button
         type="button"
-        class="tab-icon-btn"
+        class="add-tab-btn"
         onclick={onReopenClosed}
         title="Buka Kembali Tab Terakhir Ditutup (⇧⌘T)"
         aria-label="Buka Kembali Tab"
@@ -231,6 +216,16 @@
     >
       Duplikat Tab
     </button>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => {
+        onCreateTab(true);
+        closeContextMenu();
+      }}
+    >
+      Tab Privat Baru
+    </button>
     {#if t.id !== activeTabId && t.url !== START_PAGE_URL && !t.is_hibernated}
       <button
         type="button"
@@ -259,42 +254,35 @@
 
 <style>
   .tabbar {
-    height: 38px;
+    height: var(--tabbar-height, 42px);
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 10px 0;
+    gap: 8px;
+    padding: 0 12px;
   }
 
   .tabbar.mac {
     padding-left: 78px;
   }
 
-  .ws-chip {
+  .brand-btn {
     flex-shrink: 0;
-    height: 26px;
-    padding: 0 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--surface);
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    border: none;
+    background: transparent;
     color: var(--text);
-    font-size: 11.5px;
-    font-weight: 600;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    transition: background 0.15s ease;
+    justify-content: center;
+    opacity: 0.92;
+    transition: background 0.14s ease, opacity 0.14s ease;
   }
 
-  .ws-chip:hover {
-    background: var(--surface-hover);
-  }
-
-  .ws-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--accent);
+  .brand-btn:hover {
+    background: var(--surface);
+    opacity: 1;
   }
 
   .tabs-scroll {
@@ -302,43 +290,43 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     overflow-x: auto;
     scrollbar-width: none;
-  }
-
-  .drag-spacer {
-    flex: 1;
-    min-width: 16px;
-    height: 100%;
   }
 
   .tabs-scroll::-webkit-scrollbar {
     display: none;
   }
 
+  .drag-spacer {
+    flex: 1;
+    min-width: 24px;
+    height: 100%;
+  }
+
   .tab-pill {
     position: relative;
-    height: 29px;
-    min-width: 110px;
-    max-width: 205px;
-    padding: 0 8px 0 10px;
-    border-radius: 10px 10px 6px 6px;
+    height: 30px;
+    min-width: 132px;
+    max-width: 210px;
+    padding: 0 9px 0 12px;
+    border-radius: 10px;
     border: 1px solid transparent;
-    background: var(--surface-muted);
+    background: transparent;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 12.5px;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     cursor: pointer;
-    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
   }
 
   .tab-pill.pinned {
     min-width: 66px;
     max-width: 96px;
-    padding: 0 8px;
+    padding: 0 10px;
   }
 
   .tab-pill:hover {
@@ -347,11 +335,11 @@
   }
 
   .tab-pill.active {
-    background: var(--surface-strong);
+    background: var(--surface);
     color: var(--text);
     border-color: var(--border);
-    box-shadow: var(--shadow-sm);
-    font-weight: 600;
+    box-shadow: inset 0 1px 0 var(--glass-highlight);
+    font-weight: 500;
   }
 
   .tab-pill.private.active {
@@ -360,7 +348,7 @@
   }
 
   .tab-pill.hibernated {
-    opacity: 0.68;
+    opacity: 0.62;
   }
 
   .tab-pill.dragging {
@@ -371,37 +359,19 @@
     border-left: 2px solid var(--accent);
   }
 
-  .tab-leading {
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 14px;
-  }
-
-  .star-mini {
-    color: var(--accent);
-  }
-
-  .site-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--accent);
-    opacity: 0.75;
-  }
-
   .priv-dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: var(--private);
+    flex-shrink: 0;
   }
 
   .sleep-tag {
     font-size: 9px;
     font-weight: 700;
     color: var(--text-subtle);
+    flex-shrink: 0;
   }
 
   .spinner {
@@ -411,6 +381,7 @@
     border: 2px solid var(--border-strong);
     border-top-color: var(--accent);
     animation: spin 0.75s linear infinite;
+    flex-shrink: 0;
   }
 
   @keyframes spin {
@@ -427,58 +398,53 @@
     white-space: nowrap;
   }
 
-  .pinned-title {
-    font-size: 11px;
-  }
-
   .tab-close {
     width: 18px;
     height: 18px;
     border: none;
     border-radius: 6px;
     background: transparent;
-    color: var(--text-subtle);
+    color: var(--text-muted);
     font-size: 14px;
     line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    opacity: 0.78;
   }
 
   .tab-close:hover {
-    background: var(--surface-muted);
+    background: var(--surface-hover);
     color: var(--text);
+    opacity: 1;
   }
 
   .tabbar-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     flex-shrink: 0;
   }
 
-  .tab-icon-btn {
-    width: 26px;
-    height: 26px;
+  .add-tab-btn {
+    width: 28px;
+    height: 28px;
     border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text-muted);
-    font-size: 15px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 18px;
+    line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: background 0.14s ease, color 0.14s ease;
+    opacity: 0.85;
+    transition: background 0.14s ease, opacity 0.14s ease;
   }
 
-  .tab-icon-btn:hover {
-    background: var(--surface-hover);
-    color: var(--text);
-  }
-
-  .tab-icon-btn.private-btn:hover {
-    color: var(--private);
-    border-color: var(--private);
+  .add-tab-btn:hover {
+    background: var(--surface);
+    opacity: 1;
   }
 
   .tab-ctx {
@@ -490,8 +456,6 @@
     border: 1px solid var(--border-strong);
     background: var(--sidebar-bg);
     box-shadow: var(--shadow-lg);
-    backdrop-filter: blur(22px);
-    -webkit-backdrop-filter: blur(22px);
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -509,7 +473,7 @@
   }
 
   .tab-ctx button:hover {
-    background: var(--surface-hover);
+    background: var(--surface);
   }
 
   .tab-ctx button.danger {

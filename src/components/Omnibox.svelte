@@ -46,7 +46,7 @@
   .omnibox-panel {
     position: fixed;
     top: calc(var(--chrome-height) + 4px);
-    left: calc(var(--rail-width) + 20px);
+    left: 20px;
     right: 20px;
     max-width: 720px;
     margin: 0 auto;

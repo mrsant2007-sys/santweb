@@ -3,7 +3,6 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import StartPage from "./StartPage.svelte";
-  import LeftRail from "./components/LeftRail.svelte";
   import TabBar from "./components/TabBar.svelte";
   import Omnibox from "./components/Omnibox.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
@@ -12,6 +11,7 @@
     AI_PROVIDERS,
     SEARCH_ENGINES,
     START_PAGE_URL,
+    THEMES,
     extractHost,
     type AiReply,
     type BrowserSnapshot,
@@ -28,7 +28,7 @@
       {
         id: "tab-1",
         url: START_PAGE_URL,
-        title: "New Tab — SantWeb",
+        title: "New Tab",
         is_loading: false,
         is_secure: true,
         is_private: false,
@@ -49,8 +49,8 @@
     history: [],
     bookmarks: [],
     search_engine: "duckduckgo",
-    theme: "frost",
-    hibernation_minutes: 15,
+    theme: "azure",
+    hibernation_minutes: 3,
     privacy: {
       ad_blocker_enabled: true,
       tracker_protection_enabled: true,
@@ -116,6 +116,12 @@
       snapshot.privacy.disabled_hosts.some(
         (h) => h.toLowerCase().replace(/^www\./, "") === activeHost,
       ),
+  );
+  const liveTabsCount = $derived(
+    snapshot.tabs.filter((t) => t.url !== START_PAGE_URL && !t.is_hibernated).length,
+  );
+  const hibernatedTabsCount = $derived(
+    snapshot.tabs.filter((t) => t.is_hibernated).length,
   );
 
   const omniboxItems = $derived.by<OmniboxItem[]>(() => {
@@ -216,7 +222,7 @@
   }
 
   $effect(() => {
-    document.documentElement.dataset.theme = snapshot.theme || "frost";
+    document.documentElement.dataset.theme = snapshot.theme || "azure";
   });
 
   $effect(() => {
@@ -238,6 +244,13 @@
 
   function togglePanel(target: PanelKind) {
     void syncPanel(activePanel === target ? "none" : target);
+  }
+
+  function cycleTheme() {
+    const idx = THEMES.findIndex((t) => t.id === snapshot.theme);
+    const next = THEMES[(idx + 1) % THEMES.length];
+    void setTheme(next.id);
+    showToast(`Tema: ${next.name}`);
   }
 
   async function navigate(raw: string) {
@@ -329,7 +342,7 @@
     try {
       const next = await invoke<BrowserSnapshot>("hibernate_idle_tabs");
       applySnapshot(next);
-      if (!silent) showToast("Pemeriksaan hibernasi tab idle selesai.");
+      if (!silent) showToast("Tab idle berhasil dihibernasi.");
     } catch (err) {
       if (!silent) showToast(String(err));
     }
@@ -667,11 +680,12 @@
       }
     })();
 
+    // Poll idle tab hibernation every 30 seconds to keep RAM low
     const idleInterval = setInterval(() => {
       if (snapshot.hibernation_minutes > 0) {
         void hibernateIdleTabs(true);
       }
-    }, 60_000);
+    }, 30_000);
 
     return () => {
       clearInterval(idleInterval);
@@ -683,7 +697,7 @@
 <svelte:window onkeydown={handleGlobalKeyDown} />
 
 <div class="shell" class:mobile={isMobile}>
-  <header class="chrome-top">
+  <header class="chrome-top" class:web-mode={!isStartPage}>
     <TabBar
       tabs={workspaceTabs}
       activeTabId={snapshot.active_tab_id}
@@ -701,73 +715,71 @@
       onOpenWorkspaces={() => togglePanel("workspaces")}
     />
 
-    <div class="toolbar">
-      <div class="nav-group">
-        <button
-          type="button"
-          class="tool-btn"
-          onclick={() => invoke("go_back").catch(() => {})}
-          title="Kembali (⌘[)"
-          aria-label="Kembali"
-        >
-          ←
-        </button>
-        <button
-          type="button"
-          class="tool-btn"
-          onclick={() => invoke("go_forward").catch(() => {})}
-          title="Maju (⌘])"
-          aria-label="Maju"
-        >
-          →
-        </button>
-        <button
-          type="button"
-          class="tool-btn"
-          onclick={() =>
-            invoke(activeTab?.is_loading ? "stop_loading" : "reload_page").catch(() => {})}
-          title={activeTab?.is_loading ? "Hentikan" : "Muat Ulang (⌘R)"}
-          aria-label="Muat Ulang"
-        >
-          {activeTab?.is_loading ? "×" : "↻"}
-        </button>
-      </div>
+    {#if !isStartPage}
+      <div class="toolbar">
+        <div class="nav-group">
+          <button
+            type="button"
+            class="tool-btn"
+            onclick={() => invoke("go_back").catch(() => {})}
+            title="Kembali (⌘[)"
+            aria-label="Kembali"
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            class="tool-btn"
+            onclick={() => invoke("go_forward").catch(() => {})}
+            title="Maju (⌘])"
+            aria-label="Maju"
+          >
+            →
+          </button>
+          <button
+            type="button"
+            class="tool-btn"
+            onclick={() =>
+              invoke(activeTab?.is_loading ? "stop_loading" : "reload_page").catch(() => {})}
+            title={activeTab?.is_loading ? "Hentikan" : "Muat Ulang (⌘R)"}
+            aria-label="Muat Ulang"
+          >
+            {activeTab?.is_loading ? "×" : "↻"}
+          </button>
+        </div>
 
-      <div class="address-pill" class:focused={addressFocused} class:private={activeTab?.is_private}>
-        <span
-          class="lock-dot"
-          class:secure={activeTab?.is_secure}
-          title={activeTab?.is_secure ? "Koneksi aman (HTTPS)" : "Koneksi tidak terenkripsi (HTTP)"}
-        >
-          {activeTab?.is_secure ? "🔒" : "⚠"}
-        </span>
+        <div class="address-pill" class:focused={addressFocused} class:private={activeTab?.is_private}>
+          <span
+            class="lock-dot"
+            class:secure={activeTab?.is_secure}
+            title={activeTab?.is_secure ? "Koneksi aman (HTTPS)" : "Koneksi tidak terenkripsi (HTTP)"}
+          >
+            {activeTab?.is_secure ? "🔒" : "⚠"}
+          </span>
 
-        <span class="engine-tag">{activeEngineMeta.short}</span>
+          <input
+            bind:this={addressEl}
+            bind:value={addressInput}
+            type="text"
+            placeholder="Search or type a URL..."
+            autocomplete="off"
+            spellcheck="false"
+            onfocus={() => {
+              addressFocused = true;
+              omniboxIndex = 0;
+              addressEl?.select();
+            }}
+            onblur={() => {
+              setTimeout(() => {
+                addressFocused = false;
+              }, 140);
+            }}
+            oninput={() => {
+              omniboxIndex = 0;
+            }}
+            onkeydown={handleAddressKeyDown}
+          />
 
-        <input
-          bind:this={addressEl}
-          bind:value={addressInput}
-          type="text"
-          placeholder="Search or enter address..."
-          autocomplete="off"
-          spellcheck="false"
-          onfocus={() => {
-            addressFocused = true;
-            omniboxIndex = 0;
-            addressEl?.select();
-          }}
-          onblur={() => {
-            setTimeout(() => {
-              addressFocused = false;
-            }, 140);
-          }}
-          oninput={() => {
-            omniboxIndex = 0;
-          }}
-          onkeydown={handleAddressKeyDown}
-        />
-
-        {#if !isStartPage}
           <button
             type="button"
             class="inner-btn"
@@ -778,61 +790,70 @@
           >
             {isBookmarked ? "★" : "☆"}
           </button>
-        {/if}
-      </div>
+        </div>
 
-      <div class="action-group">
-        <button
-          type="button"
-          class="pill-btn"
-          class:active={activePanel === "privacy"}
-          class:paused={isSiteShieldPaused}
-          onclick={() => togglePanel("privacy")}
-          title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield aktif"}
-        >
-          <span class="shield-dot"></span>
-          <span>{snapshot.total_blocked}</span>
-        </button>
+        <div class="action-group">
+          <button
+            type="button"
+            class="pill-btn"
+            class:active={activePanel === "privacy"}
+            class:paused={isSiteShieldPaused}
+            onclick={() => togglePanel("privacy")}
+            title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield & RAM Saver"}
+          >
+            <span class="shield-dot"></span>
+            <span>{snapshot.total_blocked}</span>
+          </button>
 
-        <button
-          type="button"
-          class="pill-btn ai-pill"
-          class:active={activePanel === "ai"}
-          onclick={() => togglePanel("ai")}
-          title="SantWeb AI & Riset Multi-Tab"
-        >
-          ✦ AI
-        </button>
+          <button
+            type="button"
+            class="pill-btn ai-pill"
+            class:active={activePanel === "ai"}
+            onclick={() => togglePanel("ai")}
+            title="SantWeb AI"
+          >
+            ✦ AI
+          </button>
+
+          <button
+            type="button"
+            class="tool-btn"
+            onclick={() => togglePanel("settings")}
+            title="Pengaturan & Tema"
+            aria-label="Pengaturan"
+          >
+            •••
+          </button>
+        </div>
       </div>
-    </div>
+    {/if}
   </header>
 
-  <Omnibox
-    items={omniboxItems}
-    selectedIndex={omniboxIndex}
-    onSelect={handleOmniboxSelect}
-    onHover={(idx) => (omniboxIndex = idx)}
-  />
-
-  {#if !isMobile}
-    <LeftRail
-      {activePanel}
-      {activeWorkspace}
-      totalBlocked={snapshot.total_blocked}
-      onHome={() => createTab(false)}
-      onTogglePanel={togglePanel}
-      onOpenPalette={() => (paletteOpen = true)}
+  {#if !isStartPage}
+    <Omnibox
+      items={omniboxItems}
+      selectedIndex={omniboxIndex}
+      onSelect={handleOmniboxSelect}
+      onHover={(idx) => (omniboxIndex = idx)}
     />
   {/if}
 
   <main
     class="viewport"
+    class:start-mode={isStartPage}
     class:panel-open={activePanel !== "none"}
   >
     {#if isStartPage}
       <StartPage
+        theme={snapshot.theme}
+        totalBlocked={snapshot.total_blocked}
+        {liveTabsCount}
+        {hibernatedTabsCount}
         onNavigate={navigate}
         onOpenPalette={() => (paletteOpen = true)}
+        onToggleTheme={cycleTheme}
+        onOpenPanel={(p) => syncPanel(p)}
+        onHibernateIdle={() => hibernateIdleTabs(false)}
       />
     {:else if isMobile && activeTab}
       <iframe
@@ -846,6 +867,7 @@
 
   <SidebarPanel
     panel={activePanel}
+    compactTop={isStartPage}
     {snapshot}
     {activeTab}
     {chatMessages}
@@ -913,47 +935,50 @@
     top: 0;
     left: 0;
     right: 0;
-    height: var(--chrome-height);
+    height: var(--tabbar-height);
     background: var(--chrome-bg);
     border-bottom: 1px solid var(--border);
-    backdrop-filter: blur(24px);
-    -webkit-backdrop-filter: blur(24px);
     z-index: 40;
     display: flex;
     flex-direction: column;
   }
 
+  .chrome-top.web-mode {
+    height: var(--chrome-height);
+    background: var(--chrome-web-bg);
+  }
+
   .toolbar {
-    height: 48px;
-    padding: 0 12px;
+    height: var(--toolbar-height);
+    padding: 0 10px;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
 
   .nav-group,
   .action-group {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     flex-shrink: 0;
   }
 
   .tool-btn {
-    width: 30px;
-    height: 30px;
-    border-radius: 10px;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-muted);
-    font-size: 15px;
+    font-size: 14px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
 
   .tool-btn:hover {
-    background: var(--surface-hover);
+    background: var(--surface);
     color: var(--text);
     border-color: var(--border);
   }
@@ -961,16 +986,15 @@
   .address-pill {
     flex: 1;
     min-width: 140px;
-    height: 34px;
+    height: 30px;
     padding: 0 10px;
     border-radius: 999px;
     border: 1px solid var(--border);
     background: var(--surface);
-    box-shadow: inset 0 1px 0 var(--glass-highlight);
     display: flex;
     align-items: center;
     gap: 8px;
-    transition: border-color 0.16s ease, background 0.16s ease;
+    transition: border-color 0.14s ease, background 0.14s ease;
   }
 
   .address-pill.focused {
@@ -987,23 +1011,13 @@
     opacity: 0.85;
   }
 
-  .engine-tag {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: var(--surface-muted);
-    color: var(--text-muted);
-    flex-shrink: 0;
-  }
-
   .address-pill input {
     flex: 1;
     min-width: 0;
     border: none;
     outline: none;
     background: transparent;
-    font-size: 13px;
+    font-size: 12.5px;
     color: var(--text);
   }
 
@@ -1015,8 +1029,8 @@
     border: none;
     background: transparent;
     color: var(--text-subtle);
-    font-size: 15px;
-    padding: 0 4px;
+    font-size: 14px;
+    padding: 0 3px;
   }
 
   .inner-btn.starred {
@@ -1024,22 +1038,22 @@
   }
 
   .pill-btn {
-    height: 30px;
-    padding: 0 10px;
+    height: 28px;
+    padding: 0 9px;
     border-radius: 999px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
   }
 
   .pill-btn:hover,
   .pill-btn.active {
-    background: var(--surface-strong);
+    background: var(--surface-hover);
     border-color: var(--accent);
   }
 
@@ -1063,14 +1077,14 @@
   .viewport {
     position: fixed;
     top: var(--chrome-height);
-    left: var(--rail-width);
+    left: 0;
     right: 0;
     bottom: 0;
     overflow: hidden;
   }
 
-  .shell.mobile .viewport {
-    left: 0;
+  .viewport.start-mode {
+    top: var(--tabbar-height);
   }
 
   .viewport.panel-open {
@@ -1090,7 +1104,7 @@
     left: 50%;
     transform: translateX(-50%);
     z-index: 150;
-    padding: 9px 16px;
+    padding: 8px 16px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
     background: var(--sidebar-bg);
@@ -1098,7 +1112,5 @@
     font-size: 12.5px;
     font-weight: 600;
     box-shadow: var(--shadow-lg);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
   }
 </style>

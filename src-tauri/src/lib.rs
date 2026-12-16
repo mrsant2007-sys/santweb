@@ -24,18 +24,20 @@ use tauri::{
 use tauri::WebviewWindowBuilder;
 
 const START_PAGE_URL: &str = "santweb://start";
-const START_PAGE_TITLE: &str = "New Tab — SantWeb";
+const START_PAGE_TITLE: &str = "New Tab";
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const CHROME_HEIGHT: f64 = 86.0;
+const CHROME_HEIGHT: f64 = 82.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const LEFT_RAIL_WIDTH: f64 = 52.0;
+const LEFT_RAIL_WIDTH: f64 = 0.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const SIDEBAR_WIDTH: f64 = 360.0;
+const SIDEBAR_WIDTH: f64 = 340.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const INITIAL_WIDTH: f64 = 1280.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const INITIAL_HEIGHT: f64 = 800.0;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const MAX_LIVE_WEBVIEWS: usize = 2;
 
 const MAX_PENDING_ACTIONS: usize = 5;
 const MAX_CLOSED_TABS: usize = 20;
@@ -170,7 +172,7 @@ fn ensure_chrome(webview: &Webview) -> Result<(), String> {
 }
 
 fn is_valid_theme(theme: &str) -> bool {
-    matches!(theme, "frost" | "monolith" | "glide" | "prism" | "arcane")
+    matches!(theme, "azure" | "frost" | "monolith" | "glide" | "prism" | "arcane")
 }
 
 fn is_valid_search_engine(engine: &str) -> bool {
@@ -542,7 +544,59 @@ fn spawn_tab_webview(
         )
         .map_err(|e| format!("Gagal membuat tab webview: {}", e))?;
 
+    enforce_live_webview_cap(app, tab_id);
     Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn enforce_live_webview_cap(app: &AppHandle, keep_tab_id: &str) {
+    let to_close: Vec<String> = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let mut guard = state.lock().unwrap();
+        let active_id = guard.active_tab_id.clone();
+
+        let mut live_ids: Vec<(String, bool, u64)> = guard
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.url != START_PAGE_URL
+                    && !t.is_hibernated
+                    && app.get_webview(&t.id).is_some()
+            })
+            .map(|t| (t.id.clone(), t.is_pinned, t.last_active_at))
+            .collect();
+
+        if live_ids.len() <= MAX_LIVE_WEBVIEWS {
+            return;
+        }
+
+        let mut excess = live_ids.len() - MAX_LIVE_WEBVIEWS;
+        // Sort non-pinned first, then oldest last_active_at first
+        live_ids.sort_by_key(|(_, is_pinned, last_active)| (*is_pinned, *last_active));
+
+        let mut evicted = Vec::new();
+        for (id, _, _) in live_ids {
+            if excess == 0 {
+                break;
+            }
+            if id == keep_tab_id || id == active_id {
+                continue;
+            }
+            if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == id) {
+                tab.is_hibernated = true;
+                tab.is_loading = false;
+            }
+            evicted.push(id);
+            excess -= 1;
+        }
+        evicted
+    };
+
+    for id in to_close {
+        if let Some(wv) = app.get_webview(&id) {
+            let _ = wv.close();
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1600,7 +1654,7 @@ fn set_hibernation_minutes(
     minutes: u32,
 ) -> Result<BrowserSnapshot, String> {
     ensure_chrome(&webview)?;
-    let clamped = if minutes == 0 { 0 } else { minutes.clamp(5, 120) };
+    let clamped = if minutes == 0 { 0 } else { minutes.clamp(1, 120) };
 
     let snapshot = {
         let state = app.state::<Mutex<BrowserState>>();
@@ -2211,7 +2265,7 @@ mod tests {
 
     #[test]
     fn validates_themes() {
-        for t in ["frost", "monolith", "glide", "prism", "arcane"] {
+        for t in ["azure", "frost", "monolith", "glide", "prism", "arcane"] {
             assert!(is_valid_theme(t));
         }
         assert!(!is_valid_theme("invalid"));

@@ -1,6 +1,6 @@
 export const START_PAGE_URL = "santweb://start";
 
-export type ThemeId = "frost" | "monolith" | "glide" | "prism" | "arcane";
+export type ThemeId = "azure" | "frost" | "monolith" | "glide" | "prism" | "arcane";
 
 export interface ThemeOption {
   id: ThemeId;
@@ -12,6 +12,14 @@ export interface ThemeOption {
 }
 
 export const THEMES: ThemeOption[] = [
+  {
+    id: "azure",
+    name: "Azure",
+    tagline: "Fast. Minimal. Yours.",
+    subtitle: "Fluted. Vibrant. Ultra-light.",
+    swatch: "linear-gradient(135deg, #5be7f5 0%, #1c6ef2 52%, #091d8c 100%)",
+    isDark: true,
+  },
   {
     id: "frost",
     name: "Frost",

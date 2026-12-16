@@ -16,6 +16,7 @@
 
   let {
     panel,
+    compactTop = false,
     snapshot,
     activeTab,
     chatMessages,
@@ -48,6 +49,7 @@
     onChangeAiDraft,
   }: {
     panel: PanelKind;
+    compactTop?: boolean;
     snapshot: BrowserSnapshot;
     activeTab: TabMeta | undefined;
     chatMessages: ChatMessage[];
@@ -101,6 +103,9 @@
   const hibernatedCount = $derived(
     snapshot.tabs.filter((t) => t.is_hibernated).length,
   );
+  const liveWebviewCount = $derived(
+    snapshot.tabs.filter((t) => t.url !== START_PAGE_URL && !t.is_hibernated).length,
+  );
 
   function toggleResearchTab(id: string) {
     if (selectedResearchTabs.includes(id)) {
@@ -136,7 +141,7 @@
 </script>
 
 {#if panel !== "none"}
-  <aside class="sidebar" aria-label="Panel Samping SantWeb">
+  <aside class="sidebar" class:compact-top={compactTop} aria-label="Panel Samping SantWeb">
     <header class="side-head">
       <h2>
         {#if panel === "ai"}
@@ -310,13 +315,17 @@
       {:else if panel === "privacy"}
         <div class="stat-grid">
           <div class="stat-card">
-            <span class="stat-num">{snapshot.total_blocked}</span>
-            <span class="stat-lbl">Total Diblokir</span>
+            <span class="stat-num">{liveWebviewCount} / 2</span>
+            <span class="stat-lbl">WebView Aktif</span>
           </div>
           <div class="stat-card">
             <span class="stat-num">{hibernatedCount}</span>
             <span class="stat-lbl">Tab Hibernasi</span>
           </div>
+        </div>
+        <div class="stat-card">
+          <span class="stat-num">{snapshot.total_blocked}</span>
+          <span class="stat-lbl">Total Iklan &amp; Pelacak Diblokir</span>
         </div>
 
         {#if activeHost}
@@ -397,11 +406,12 @@
               value={String(snapshot.hibernation_minutes)}
               onchange={(e) => onSetHibernationMinutes(Number(e.currentTarget.value))}
             >
-              <option value="0">Nonaktif</option>
+              <option value="1">Setelah 1 menit (Ultra-Ringan)</option>
+              <option value="3">Setelah 3 menit (Rekomendasi)</option>
               <option value="5">Setelah 5 menit</option>
-              <option value="15">Setelah 15 menit (Rekomendasi)</option>
+              <option value="15">Setelah 15 menit</option>
               <option value="30">Setelah 30 menit</option>
-              <option value="60">Setelah 60 menit</option>
+              <option value="0">Nonaktif</option>
             </select>
           </label>
           <button type="button" class="ghost-btn" onclick={onHibernateIdleTabs}>
@@ -501,7 +511,7 @@
 
       {:else if panel === "settings"}
         <div class="card">
-          <div class="card-title">Tema Visual SantWeb (5 Tema)</div>
+          <div class="card-title">Tema Visual SantWeb (6 Tema)</div>
           <div class="theme-list">
             {#each THEMES as t (t.id)}
               <button
@@ -553,11 +563,13 @@
     min-width: 280px;
     background: var(--sidebar-bg);
     border-left: 1px solid var(--border);
-    backdrop-filter: blur(26px);
-    -webkit-backdrop-filter: blur(26px);
     display: flex;
     flex-direction: column;
     z-index: 30;
+  }
+
+  .sidebar.compact-top {
+    top: var(--tabbar-height);
   }
 
   .side-head {

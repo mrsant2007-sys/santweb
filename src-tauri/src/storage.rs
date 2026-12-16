@@ -8,7 +8,7 @@ const MAX_HISTORY_ITEMS: usize = 500;
 pub const DEFAULT_SEARCH_ENGINE: &str = "duckduckgo";
 pub const DEFAULT_AI_PROVIDER: &str = "gemini";
 pub const DEFAULT_AI_MODEL: &str = "gemini-4-hydrogen";
-pub const DEFAULT_THEME: &str = "frost";
+pub const DEFAULT_THEME: &str = "azure";
 pub const DEFAULT_WORKSPACE_ID: &str = "ws-default";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,7 +65,7 @@ fn default_theme() -> String {
 }
 
 fn default_hibernation_minutes() -> u32 {
-    15
+    3
 }
 
 fn default_ai_provider() -> String {
