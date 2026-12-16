@@ -1,0 +1,1104 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
+  import StartPage from "./StartPage.svelte";
+  import LeftRail from "./components/LeftRail.svelte";
+  import TabBar from "./components/TabBar.svelte";
+  import Omnibox from "./components/Omnibox.svelte";
+  import CommandPalette from "./components/CommandPalette.svelte";
+  import SidebarPanel from "./components/SidebarPanel.svelte";
+  import {
+    AI_PROVIDERS,
+    SEARCH_ENGINES,
+    START_PAGE_URL,
+    extractHost,
+    type AiReply,
+    type BrowserSnapshot,
+    type ChatMessage,
+    type OmniboxItem,
+    type PanelKind,
+    type PrivacySettings,
+    type ThemeId,
+  } from "./lib/types";
+
+  let platform = $state("macos");
+  let snapshot = $state<BrowserSnapshot>({
+    tabs: [
+      {
+        id: "tab-1",
+        url: START_PAGE_URL,
+        title: "New Tab — SantWeb",
+        is_loading: false,
+        is_secure: true,
+        is_private: false,
+        is_pinned: false,
+        is_hibernated: false,
+        workspace_id: "ws-default",
+        last_active_at: Date.now(),
+        blocked_count: 0,
+      },
+    ],
+    active_tab_id: "tab-1",
+    workspaces: [
+      { id: "ws-default", name: "Umum", icon: "home" },
+      { id: "ws-riset", name: "Riset", icon: "spark" },
+    ],
+    active_workspace_id: "ws-default",
+    closed_tabs_count: 0,
+    history: [],
+    bookmarks: [],
+    search_engine: "duckduckgo",
+    theme: "frost",
+    hibernation_minutes: 15,
+    privacy: {
+      ad_blocker_enabled: true,
+      tracker_protection_enabled: true,
+      block_third_party_cookies: true,
+      https_only: false,
+      disabled_hosts: [],
+    },
+    total_blocked: 0,
+    ai: {
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+      has_api_key: false,
+    },
+    pending_actions: [],
+  });
+
+  let activePanel = $state<PanelKind>("none");
+  let paletteOpen = $state(false);
+  let addressInput = $state("");
+  let addressFocused = $state(false);
+  let addressEl = $state<HTMLInputElement | null>(null);
+  let omniboxIndex = $state(0);
+  let recentSearches = $state<string[]>([]);
+
+  let chatMessages = $state<ChatMessage[]>([]);
+  let aiBusy = $state(false);
+  let aiConfigOpen = $state(false);
+  let aiProviderDraft = $state("gemini");
+  let aiModelDraft = $state("gemini-4-hydrogen");
+  let aiKeyDraft = $state("");
+
+  let toastText = $state("");
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const isMac = $derived(platform === "macos");
+  const isMobile = $derived(platform === "ios" || platform === "android");
+  const activeWorkspace = $derived(
+    snapshot.workspaces.find((w) => w.id === snapshot.active_workspace_id) ??
+      snapshot.workspaces[0],
+  );
+  const workspaceTabs = $derived(
+    snapshot.tabs.filter((t) => t.workspace_id === snapshot.active_workspace_id),
+  );
+  const activeTab = $derived(
+    snapshot.tabs.find((t) => t.id === snapshot.active_tab_id) ??
+      workspaceTabs[0] ??
+      snapshot.tabs[0],
+  );
+  const isStartPage = $derived(
+    !activeTab || activeTab.url === START_PAGE_URL || activeTab.is_hibernated,
+  );
+  const isBookmarked = $derived(
+    !!activeTab &&
+      activeTab.url !== START_PAGE_URL &&
+      snapshot.bookmarks.some((b) => b.url === activeTab.url),
+  );
+  const activeEngineMeta = $derived(
+    SEARCH_ENGINES.find((e) => e.id === snapshot.search_engine) ?? SEARCH_ENGINES[0],
+  );
+  const activeHost = $derived(activeTab ? extractHost(activeTab.url) : "");
+  const isSiteShieldPaused = $derived(
+    !!activeHost &&
+      snapshot.privacy.disabled_hosts.some(
+        (h) => h.toLowerCase().replace(/^www\./, "") === activeHost,
+      ),
+  );
+
+  const omniboxItems = $derived.by<OmniboxItem[]>(() => {
+    if (!addressFocused) return [];
+    const q = addressInput.trim();
+    const qLower = q.toLowerCase();
+    const out: OmniboxItem[] = [];
+
+    if (q) {
+      out.push({
+        id: "search-direct",
+        kind: "search",
+        label: q,
+        sublabel: `Cari dengan ${activeEngineMeta.name}`,
+        value: q,
+      });
+    }
+
+    for (const term of recentSearches) {
+      if (!qLower || term.toLowerCase().includes(qLower)) {
+        if (term.toLowerCase() !== qLower) {
+          out.push({
+            id: `recent-${term}`,
+            kind: "recent",
+            label: term,
+            sublabel: "Pencarian terakhir",
+            value: term,
+          });
+        }
+      }
+      if (out.length >= 4) break;
+    }
+
+    for (const bm of snapshot.bookmarks) {
+      if (
+        !qLower ||
+        bm.title.toLowerCase().includes(qLower) ||
+        bm.url.toLowerCase().includes(qLower)
+      ) {
+        out.push({
+          id: `bm-${bm.id}`,
+          kind: "bookmark",
+          label: bm.title,
+          sublabel: bm.url,
+          value: bm.url,
+        });
+      }
+      if (out.length >= 7) break;
+    }
+
+    for (const h of snapshot.history) {
+      if (
+        (!qLower ||
+          h.title.toLowerCase().includes(qLower) ||
+          h.url.toLowerCase().includes(qLower)) &&
+        !out.some((x) => x.value === h.url)
+      ) {
+        out.push({
+          id: `hist-${h.id}`,
+          kind: "history",
+          label: h.title,
+          sublabel: h.url,
+          value: h.url,
+        });
+      }
+      if (out.length >= 9) break;
+    }
+
+    if (q) {
+      out.push({
+        id: "ask-ai",
+        kind: "ai",
+        label: q,
+        sublabel: "Tanyakan pada SantWeb AI",
+        value: q,
+      });
+    }
+
+    return out;
+  });
+
+  function showToast(msg: string) {
+    toastText = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastText = "";
+    }, 3200);
+  }
+
+  function applySnapshot(next: BrowserSnapshot) {
+    snapshot = next;
+    aiProviderDraft = next.ai.provider;
+    aiModelDraft = next.ai.model;
+    if (!addressFocused) {
+      const current = next.tabs.find((t) => t.id === next.active_tab_id);
+      addressInput = !current || current.url === START_PAGE_URL ? "" : current.url;
+    }
+  }
+
+  $effect(() => {
+    document.documentElement.dataset.theme = snapshot.theme || "frost";
+  });
+
+  $effect(() => {
+    const height =
+      addressFocused && omniboxItems.length > 0
+        ? Math.min(omniboxItems.length * 44 + 24, 380)
+        : 0;
+    void invoke("set_omnibox_height", { height }).catch(() => {});
+  });
+
+  async function syncPanel(next: PanelKind) {
+    activePanel = next;
+    try {
+      await invoke("set_panel_open", { open: next !== "none" });
+    } catch {
+      // ignore in browser preview
+    }
+  }
+
+  function togglePanel(target: PanelKind) {
+    void syncPanel(activePanel === target ? "none" : target);
+  }
+
+  async function navigate(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    addressFocused = false;
+    addressEl?.blur();
+    if (!trimmed.includes("://") && trimmed.includes(" ")) {
+      recentSearches = [
+        trimmed,
+        ...recentSearches.filter((x) => x.toLowerCase() !== trimmed.toLowerCase()),
+      ].slice(0, 8);
+    }
+    try {
+      await invoke<string>("navigate_to", { rawInput: trimmed });
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function createTab(isPrivate = false) {
+    try {
+      const next = await invoke<BrowserSnapshot>("create_tab", {
+        url: null,
+        isPrivate,
+      });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function switchTab(tabId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("switch_tab", { tabId });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function closeTab(tabId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("close_tab", { tabId });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function reorderTabs(fromId: string, toId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("reorder_tabs", { fromId, toId });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function pinTab(tabId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("pin_tab", { tabId });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function duplicateTab(tabId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("duplicate_tab", { tabId });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function hibernateTab(tabId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("hibernate_tab", { tabId });
+      applySnapshot(next);
+      showToast("Tab dihibernasi untuk menghemat RAM.");
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function hibernateIdleTabs(silent = false) {
+    try {
+      const next = await invoke<BrowserSnapshot>("hibernate_idle_tabs");
+      applySnapshot(next);
+      if (!silent) showToast("Pemeriksaan hibernasi tab idle selesai.");
+    } catch (err) {
+      if (!silent) showToast(String(err));
+    }
+  }
+
+  async function reopenClosedTab() {
+    try {
+      const next = await invoke<BrowserSnapshot>("reopen_closed_tab");
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function setTheme(theme: ThemeId) {
+    try {
+      const next = await invoke<BrowserSnapshot>("set_theme", { theme });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function setSearchEngine(engine: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("set_search_engine", { engine });
+      applySnapshot(next);
+      showToast("Mesin pencari diperbarui.");
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function updatePrivacy(privacy: PrivacySettings) {
+    try {
+      const next = await invoke<BrowserSnapshot>("update_privacy_settings", { privacy });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function toggleSiteShield(host: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("toggle_site_shield", { host });
+      applySnapshot(next);
+      showToast(`Status Shield untuk ${host} diperbarui.`);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function setHibernationMinutes(minutes: number) {
+    try {
+      const next = await invoke<BrowserSnapshot>("set_hibernation_minutes", { minutes });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function clearBrowsingData() {
+    try {
+      const msg = await invoke<string>("clear_browsing_data");
+      showToast(msg);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function createWorkspace(name: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("create_workspace", { name, icon: null });
+      applySnapshot(next);
+      showToast(`Workspace "${name}" dibuat.`);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function switchWorkspace(workspaceId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("switch_workspace", { workspaceId });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function deleteWorkspace(workspaceId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("delete_workspace", { workspaceId });
+      applySnapshot(next);
+      showToast("Workspace dihapus.");
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function toggleBookmark() {
+    try {
+      const next = await invoke<BrowserSnapshot>("toggle_bookmark");
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function removeBookmark(id: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("remove_bookmark", { id });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function clearHistory() {
+    try {
+      const next = await invoke<BrowserSnapshot>("clear_history");
+      applySnapshot(next);
+      showToast("Riwayat dibersihkan.");
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  function handleChangeAiDraft(field: "provider" | "model" | "key", value: string) {
+    if (field === "provider") {
+      aiProviderDraft = value;
+      const found = AI_PROVIDERS.find((p) => p.id === value);
+      if (found) aiModelDraft = found.defaultModel;
+    } else if (field === "model") {
+      aiModelDraft = value;
+    } else {
+      aiKeyDraft = value;
+    }
+  }
+
+  async function saveAiConfig() {
+    try {
+      const next = await invoke<BrowserSnapshot>("save_ai_config", {
+        provider: aiProviderDraft,
+        model: aiModelDraft,
+        apiKey: aiKeyDraft.trim() ? aiKeyDraft.trim() : null,
+      });
+      aiKeyDraft = "";
+      aiConfigOpen = false;
+      applySnapshot(next);
+      showToast("Konfigurasi AI tersimpan aman.");
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function deleteAiKey(provider: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("delete_ai_key", { provider });
+      applySnapshot(next);
+      showToast("API key dihapus.");
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function askAi(prompt: string, includePageContext: boolean) {
+    const idBase = Date.now();
+    chatMessages = [...chatMessages, { id: `u-${idBase}`, role: "user", text: prompt }];
+    aiBusy = true;
+    try {
+      const reply = await invoke<AiReply>("ask_ai_agent", {
+        prompt,
+        includePageContext,
+      });
+      chatMessages = [
+        ...chatMessages,
+        {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          text: reply.answer,
+          contextUrl: reply.used_context_url,
+        },
+      ];
+    } catch (err) {
+      chatMessages = [
+        ...chatMessages,
+        { id: `e-${Date.now()}`, role: "error", text: String(err) },
+      ];
+    } finally {
+      aiBusy = false;
+    }
+  }
+
+  async function askAiResearch(prompt: string, tabIds: string[]) {
+    const idBase = Date.now();
+    chatMessages = [
+      ...chatMessages,
+      { id: `u-${idBase}`, role: "user", text: `[Riset ${tabIds.length} tab] ${prompt}` },
+    ];
+    aiBusy = true;
+    try {
+      const reply = await invoke<AiReply>("ask_ai_research", { prompt, tabIds });
+      chatMessages = [
+        ...chatMessages,
+        {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          text: reply.answer,
+          contextUrl: reply.used_context_url,
+        },
+      ];
+    } catch (err) {
+      chatMessages = [
+        ...chatMessages,
+        { id: `e-${Date.now()}`, role: "error", text: String(err) },
+      ];
+    } finally {
+      aiBusy = false;
+    }
+  }
+
+  async function approveAiAction(actionId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("approve_ai_action", { actionId });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function rejectAiAction(actionId: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("reject_ai_action", { actionId });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  function handleOmniboxSelect(item: OmniboxItem) {
+    if (item.kind === "ai") {
+      addressFocused = false;
+      void syncPanel("ai");
+      void askAi(item.value, false);
+    } else {
+      void navigate(item.value);
+    }
+  }
+
+  function handleAddressKeyDown(e: KeyboardEvent) {
+    if (e.key === "ArrowDown" && omniboxItems.length > 0) {
+      e.preventDefault();
+      omniboxIndex = (omniboxIndex + 1) % omniboxItems.length;
+    } else if (e.key === "ArrowUp" && omniboxItems.length > 0) {
+      e.preventDefault();
+      omniboxIndex = (omniboxIndex - 1 + omniboxItems.length) % omniboxItems.length;
+    } else if (e.key === "Escape") {
+      addressFocused = false;
+      addressEl?.blur();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const chosen = omniboxItems[omniboxIndex];
+      if (chosen && addressInput.trim()) {
+        handleOmniboxSelect(chosen);
+      } else {
+        void navigate(addressInput);
+      }
+    }
+  }
+
+  function handleGlobalKeyDown(e: KeyboardEvent) {
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    if (!mod) return;
+    const key = e.key.toLowerCase();
+
+    if (key === "k") {
+      e.preventDefault();
+      paletteOpen = !paletteOpen;
+    } else if (key === "l") {
+      e.preventDefault();
+      addressEl?.focus();
+      addressEl?.select();
+    } else if (key === "t" && e.shiftKey) {
+      e.preventDefault();
+      void reopenClosedTab();
+    } else if (key === "t") {
+      e.preventDefault();
+      void createTab(false);
+    } else if (key === "n" && e.shiftKey) {
+      e.preventDefault();
+      void createTab(true);
+    } else if (key === "w" && activeTab) {
+      e.preventDefault();
+      void closeTab(activeTab.id);
+    } else if (key === "r") {
+      e.preventDefault();
+      void invoke("reload_page").catch(() => {});
+    } else if (key === "[") {
+      e.preventDefault();
+      void invoke("go_back").catch(() => {});
+    } else if (key === "]") {
+      e.preventDefault();
+      void invoke("go_forward").catch(() => {});
+    } else if (/^[1-9]$/.test(key)) {
+      const idx = Number(key) - 1;
+      const target = workspaceTabs[idx];
+      if (target) {
+        e.preventDefault();
+        void switchTab(target.id);
+      }
+    }
+  }
+
+  onMount(() => {
+    let unlisten: (() => void) | null = null;
+
+    void (async () => {
+      try {
+        platform = await invoke<string>("get_platform");
+      } catch {
+        platform = "macos";
+      }
+      try {
+        const initial = await invoke<BrowserSnapshot>("get_browser_state");
+        applySnapshot(initial);
+      } catch {
+        // fallback for dev preview without Tauri runtime
+      }
+      try {
+        unlisten = await listen<BrowserSnapshot>("browser://state", (ev) => {
+          applySnapshot(ev.payload);
+        });
+      } catch {
+        // ignore outside Tauri
+      }
+    })();
+
+    const idleInterval = setInterval(() => {
+      if (snapshot.hibernation_minutes > 0) {
+        void hibernateIdleTabs(true);
+      }
+    }, 60_000);
+
+    return () => {
+      clearInterval(idleInterval);
+      if (unlisten) unlisten();
+    };
+  });
+</script>
+
+<svelte:window onkeydown={handleGlobalKeyDown} />
+
+<div class="shell" class:mobile={isMobile}>
+  <header class="chrome-top">
+    <TabBar
+      tabs={workspaceTabs}
+      activeTabId={snapshot.active_tab_id}
+      {activeWorkspace}
+      closedTabsCount={snapshot.closed_tabs_count}
+      {isMac}
+      onSwitchTab={switchTab}
+      onCloseTab={closeTab}
+      onCreateTab={createTab}
+      onReorderTabs={reorderTabs}
+      onPinTab={pinTab}
+      onDuplicateTab={duplicateTab}
+      onHibernateTab={hibernateTab}
+      onReopenClosed={reopenClosedTab}
+      onOpenWorkspaces={() => togglePanel("workspaces")}
+    />
+
+    <div class="toolbar">
+      <div class="nav-group">
+        <button
+          type="button"
+          class="tool-btn"
+          onclick={() => invoke("go_back").catch(() => {})}
+          title="Kembali (⌘[)"
+          aria-label="Kembali"
+        >
+          ←
+        </button>
+        <button
+          type="button"
+          class="tool-btn"
+          onclick={() => invoke("go_forward").catch(() => {})}
+          title="Maju (⌘])"
+          aria-label="Maju"
+        >
+          →
+        </button>
+        <button
+          type="button"
+          class="tool-btn"
+          onclick={() =>
+            invoke(activeTab?.is_loading ? "stop_loading" : "reload_page").catch(() => {})}
+          title={activeTab?.is_loading ? "Hentikan" : "Muat Ulang (⌘R)"}
+          aria-label="Muat Ulang"
+        >
+          {activeTab?.is_loading ? "×" : "↻"}
+        </button>
+      </div>
+
+      <div class="address-pill" class:focused={addressFocused} class:private={activeTab?.is_private}>
+        <span
+          class="lock-dot"
+          class:secure={activeTab?.is_secure}
+          title={activeTab?.is_secure ? "Koneksi aman (HTTPS)" : "Koneksi tidak terenkripsi (HTTP)"}
+        >
+          {activeTab?.is_secure ? "🔒" : "⚠"}
+        </span>
+
+        <span class="engine-tag">{activeEngineMeta.short}</span>
+
+        <input
+          bind:this={addressEl}
+          bind:value={addressInput}
+          type="text"
+          placeholder="Search or enter address..."
+          autocomplete="off"
+          spellcheck="false"
+          onfocus={() => {
+            addressFocused = true;
+            omniboxIndex = 0;
+            addressEl?.select();
+          }}
+          onblur={() => {
+            setTimeout(() => {
+              addressFocused = false;
+            }, 140);
+          }}
+          oninput={() => {
+            omniboxIndex = 0;
+          }}
+          onkeydown={handleAddressKeyDown}
+        />
+
+        {#if !isStartPage}
+          <button
+            type="button"
+            class="inner-btn"
+            class:starred={isBookmarked}
+            onclick={toggleBookmark}
+            title={isBookmarked ? "Hapus dari Bookmark" : "Tambahkan ke Bookmark"}
+            aria-label="Bookmark"
+          >
+            {isBookmarked ? "★" : "☆"}
+          </button>
+        {/if}
+      </div>
+
+      <div class="action-group">
+        <button
+          type="button"
+          class="pill-btn"
+          class:active={activePanel === "privacy"}
+          class:paused={isSiteShieldPaused}
+          onclick={() => togglePanel("privacy")}
+          title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield aktif"}
+        >
+          <span class="shield-dot"></span>
+          <span>{snapshot.total_blocked}</span>
+        </button>
+
+        <button
+          type="button"
+          class="pill-btn ai-pill"
+          class:active={activePanel === "ai"}
+          onclick={() => togglePanel("ai")}
+          title="SantWeb AI & Riset Multi-Tab"
+        >
+          ✦ AI
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <Omnibox
+    items={omniboxItems}
+    selectedIndex={omniboxIndex}
+    onSelect={handleOmniboxSelect}
+    onHover={(idx) => (omniboxIndex = idx)}
+  />
+
+  {#if !isMobile}
+    <LeftRail
+      {activePanel}
+      {activeWorkspace}
+      totalBlocked={snapshot.total_blocked}
+      onHome={() => createTab(false)}
+      onTogglePanel={togglePanel}
+      onOpenPalette={() => (paletteOpen = true)}
+    />
+  {/if}
+
+  <main
+    class="viewport"
+    class:panel-open={activePanel !== "none"}
+  >
+    {#if isStartPage}
+      <StartPage
+        onNavigate={navigate}
+        onOpenPalette={() => (paletteOpen = true)}
+      />
+    {:else if isMobile && activeTab}
+      <iframe
+        class="mobile-frame"
+        src={activeTab.url}
+        title={activeTab.title}
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+      ></iframe>
+    {/if}
+  </main>
+
+  <SidebarPanel
+    panel={activePanel}
+    {snapshot}
+    {activeTab}
+    {chatMessages}
+    {aiBusy}
+    {aiConfigOpen}
+    {aiProviderDraft}
+    {aiModelDraft}
+    {aiKeyDraft}
+    onClose={() => syncPanel("none")}
+    onNavigate={navigate}
+    onSetTheme={setTheme}
+    onSetSearchEngine={setSearchEngine}
+    onUpdatePrivacy={updatePrivacy}
+    onToggleSiteShield={toggleSiteShield}
+    onClearBrowsingData={clearBrowsingData}
+    onSetHibernationMinutes={setHibernationMinutes}
+    onHibernateIdleTabs={() => hibernateIdleTabs(false)}
+    onCreateWorkspace={createWorkspace}
+    onSwitchWorkspace={switchWorkspace}
+    onDeleteWorkspace={deleteWorkspace}
+    onRemoveBookmark={removeBookmark}
+    onClearHistory={clearHistory}
+    onSaveAiConfig={saveAiConfig}
+    onDeleteAiKey={deleteAiKey}
+    onAskAi={askAi}
+    onAskAiResearch={askAiResearch}
+    onApproveAction={approveAiAction}
+    onRejectAction={rejectAiAction}
+    onToggleAiConfig={() => (aiConfigOpen = !aiConfigOpen)}
+    onChangeAiDraft={handleChangeAiDraft}
+  />
+
+  <CommandPalette
+    open={paletteOpen}
+    tabs={snapshot.tabs}
+    workspaces={snapshot.workspaces}
+    currentTheme={snapshot.theme}
+    closedTabsCount={snapshot.closed_tabs_count}
+    onClose={() => (paletteOpen = false)}
+    onSwitchTab={switchTab}
+    onSwitchWorkspace={switchWorkspace}
+    onSetTheme={setTheme}
+    onCreateTab={createTab}
+    onReopenClosed={reopenClosedTab}
+    onHibernateIdle={() => hibernateIdleTabs(false)}
+    onOpenAi={() => syncPanel("ai")}
+    onOpenPrivacy={() => syncPanel("privacy")}
+  />
+
+  {#if toastText}
+    <div class="toast" role="status">{toastText}</div>
+  {/if}
+</div>
+
+<style>
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .chrome-top {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--chrome-height);
+    background: var(--chrome-bg);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .toolbar {
+    height: 48px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .nav-group,
+  .action-group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .tool-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .tool-btn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+    border-color: var(--border);
+  }
+
+  .address-pill {
+    flex: 1;
+    min-width: 140px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: inset 0 1px 0 var(--glass-highlight);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    transition: border-color 0.16s ease, background 0.16s ease;
+  }
+
+  .address-pill.focused {
+    border-color: var(--accent);
+    background: var(--surface-strong);
+  }
+
+  .address-pill.private {
+    border-color: var(--private);
+  }
+
+  .lock-dot {
+    font-size: 11px;
+    opacity: 0.85;
+  }
+
+  .engine-tag {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--surface-muted);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .address-pill input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 13px;
+    color: var(--text);
+  }
+
+  .address-pill input::placeholder {
+    color: var(--text-subtle);
+  }
+
+  .inner-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-subtle);
+    font-size: 15px;
+    padding: 0 4px;
+  }
+
+  .inner-btn.starred {
+    color: var(--warn);
+  }
+
+  .pill-btn {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pill-btn:hover,
+  .pill-btn.active {
+    background: var(--surface-strong);
+    border-color: var(--accent);
+  }
+
+  .pill-btn.paused .shield-dot {
+    background: var(--warn);
+  }
+
+  .shield-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+
+  .ai-pill {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--text);
+  }
+
+  .viewport {
+    position: fixed;
+    top: var(--chrome-height);
+    left: var(--rail-width);
+    right: 0;
+    bottom: 0;
+    overflow: hidden;
+  }
+
+  .shell.mobile .viewport {
+    left: 0;
+  }
+
+  .viewport.panel-open {
+    right: min(var(--sidebar-width), 42vw);
+  }
+
+  .mobile-frame {
+    width: 100%;
+    height: 100%;
+    border: none;
+    background: #fff;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 150;
+    padding: 9px 16px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--sidebar-bg);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+  }
+</style>

@@ -1,0 +1,1 @@
+{"chrome-capability":{"identifier":"chrome-capability","description":"Isolates Tauri core capabilities strictly to the browser chrome UI webview.","local":true,"webviews":["chrome"],"permissions":["core:default","core:window:allow-start-dragging"]}}
