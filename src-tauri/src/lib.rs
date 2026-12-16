@@ -31,7 +31,7 @@ const CHROME_HEIGHT: f64 = 92.0;
 #[cfg(all(not(any(target_os = "android", target_os = "ios")), not(target_os = "windows")))]
 const CHROME_HEIGHT: f64 = 82.0;
 #[cfg(target_os = "windows")]
-const WINDOWS_WEBVIEW2_ARGS: &str = "--disable-features=msEdgeReadingView,msEdgeTranslate,msEdgeSidebar,OptimizationHints,MediaRouter --disable-background-networking --disable-sync --disable-component-update --no-first-run --renderer-process-limit=2 --js-flags=--max-old-space-size=256";
+const WINDOWS_WEBVIEW2_ARGS: &str = "--disable-features=msEdgeReadingView,msEdgeTranslate,msEdgeSidebar,OptimizationHints,MediaRouter --disable-background-networking --disable-sync --disable-component-update --no-first-run";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const LEFT_RAIL_WIDTH: f64 = 0.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -394,9 +394,15 @@ fn apply_layout(app: &AppHandle, window: &Window) {
                     size: LogicalSize::new(content_width, content_height).into(),
                 });
                 let _ = wv.show();
+                let _ = wv.set_focus();
             } else {
                 let _ = wv.hide();
             }
+        }
+    }
+    if active_is_start {
+        if let Some(chrome) = app.get_webview("chrome") {
+            let _ = chrome.set_focus();
         }
     }
 }
@@ -1353,7 +1359,7 @@ fn navigate_to(
     app: AppHandle,
     webview: Webview,
     raw_input: String,
-) -> Result<String, String> {
+) -> Result<BrowserSnapshot, String> {
     ensure_chrome(&webview)?;
 
     let (engine, https_only) = {
@@ -1413,7 +1419,9 @@ fn navigate_to(
     }
 
     emit_state(&app);
-    Ok(target_url.to_string())
+    let state = app.state::<Mutex<BrowserState>>();
+    let guard = state.lock().unwrap();
+    Ok(guard.snapshot())
 }
 
 #[tauri::command]

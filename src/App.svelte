@@ -270,7 +270,8 @@
       ].slice(0, 8);
     }
     try {
-      await invoke<string>("navigate_to", { rawInput: trimmed });
+      const next = await invoke<BrowserSnapshot>("navigate_to", { rawInput: trimmed });
+      applySnapshot(next);
     } catch (err) {
       showToast(String(err));
     }
@@ -363,6 +364,7 @@
   }
 
   async function setTheme(theme: ThemeId) {
+    snapshot = { ...snapshot, theme };
     try {
       const next = await invoke<BrowserSnapshot>("set_theme", { theme });
       applySnapshot(next);
