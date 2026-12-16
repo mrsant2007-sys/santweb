@@ -8,6 +8,7 @@
     activeWorkspace,
     closedTabsCount,
     isMac,
+    isWindows = false,
     onSwitchTab,
     onCloseTab,
     onCreateTab,
@@ -17,12 +18,17 @@
     onHibernateTab,
     onReopenClosed,
     onOpenWorkspaces,
+    onMinimize,
+    onToggleMaximize,
+    onCloseWindow,
+    onStartDrag,
   }: {
     tabs: TabMeta[];
     activeTabId: string;
     activeWorkspace: Workspace | undefined;
     closedTabsCount: number;
     isMac: boolean;
+    isWindows?: boolean;
     onSwitchTab: (id: string) => void;
     onCloseTab: (id: string) => void;
     onCreateTab: (isPrivate?: boolean) => void;
@@ -32,12 +38,18 @@
     onHibernateTab: (id: string) => void;
     onReopenClosed: () => void;
     onOpenWorkspaces: () => void;
+    onMinimize?: () => void;
+    onToggleMaximize?: () => void;
+    onCloseWindow?: () => void;
+    onStartDrag?: () => void;
   } = $props();
 
   let draggingTabId = $state<string | null>(null);
   let dragOverTabId = $state<string | null>(null);
   let contextMenuTab = $state<TabMeta | null>(null);
   let contextMenuPos = $state({ x: 0, y: 0 });
+
+  const modKey = $derived(isMac ? "⌘" : "Ctrl+");
 
   function handleDragStart(e: DragEvent, tabId: string) {
     draggingTabId = tabId;
@@ -80,23 +92,31 @@
   function closeContextMenu() {
     contextMenuTab = null;
   }
+
+  function handleSpacerMouseDown(e: MouseEvent) {
+    if (e.button === 0 && e.detail === 1 && isWindows && onStartDrag) {
+      onStartDrag();
+    }
+  }
 </script>
 
 <svelte:window onclick={closeContextMenu} />
 
-<div class="tabbar" class:mac={isMac} data-tauri-drag-region>
-  <button
-    type="button"
-    class="brand-btn"
-    onclick={onOpenWorkspaces}
-    title={`Workspace: ${activeWorkspace?.name ?? "Umum"} (klik untuk ganti)`}
-    aria-label="Workspace SantWeb"
-  >
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
-      <circle cx="12" cy="12" r="5.6" fill="currentColor" />
-      <ellipse cx="12" cy="12" rx="10.2" ry="3.5" transform="rotate(-24 12 12)" stroke="currentColor" stroke-width="1.65" />
-    </svg>
-  </button>
+<div class="tabbar" class:mac={isMac} class:win={isWindows} data-tauri-drag-region>
+  {#if !isWindows}
+    <button
+      type="button"
+      class="brand-btn"
+      onclick={onOpenWorkspaces}
+      title={`Workspace: ${activeWorkspace?.name ?? "Umum"} (klik untuk ganti)`}
+      aria-label="Workspace SantWeb"
+    >
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+        <circle cx="12" cy="12" r="5.6" fill="currentColor" />
+        <ellipse cx="12" cy="12" rx="10.2" ry="3.5" transform="rotate(-24 12 12)" stroke="currentColor" stroke-width="1.65" />
+      </svg>
+    </button>
+  {/if}
 
   <div class="tabs-scroll" role="tablist" aria-label="Tab Browser">
     {#each tabs as tab (tab.id)}
@@ -134,6 +154,11 @@
           <span class="sleep-tag" title="Tab dihibernasi (0 MB RAM)">zZ</span>
         {:else if tab.is_private}
           <span class="priv-dot" title="Tab Privat"></span>
+        {:else if isWindows}
+          <svg class="tab-planet" viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="5.6" fill="currentColor" />
+            <ellipse cx="12" cy="12" rx="10.2" ry="3.5" transform="rotate(-24 12 12)" stroke="currentColor" stroke-width="1.65" />
+          </svg>
         {/if}
 
         <span class="tab-title">
@@ -149,7 +174,7 @@
               onCloseTab(tab.id);
             }}
             aria-label={`Tutup ${tab.title}`}
-            title="Tutup Tab (⌘W)"
+            title={`Tutup Tab (${modKey}W)`}
           >
             ×
           </button>
@@ -163,7 +188,7 @@
       type="button"
       class="add-tab-btn"
       onclick={() => onCreateTab(false)}
-      title="Tab Baru (⌘T)"
+      title={`Tab Baru (${modKey}T)`}
       aria-label="Tab Baru"
     >
       +
@@ -173,7 +198,7 @@
         type="button"
         class="add-tab-btn"
         onclick={onReopenClosed}
-        title="Buka Kembali Tab Terakhir Ditutup (⇧⌘T)"
+        title={`Buka Kembali Tab Terakhir (${isMac ? "⇧⌘T" : "Ctrl+Shift+T"})`}
         aria-label="Buka Kembali Tab"
       >
         ↺
@@ -181,7 +206,53 @@
     {/if}
   </div>
 
-  <div class="drag-spacer" data-tauri-drag-region></div>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="drag-spacer"
+    data-tauri-drag-region
+    onmousedown={handleSpacerMouseDown}
+    ondblclick={() => {
+      if (isWindows && onToggleMaximize) onToggleMaximize();
+    }}
+  ></div>
+
+  {#if isWindows}
+    <div class="win-controls" aria-label="Kontrol Jendela">
+      <button
+        type="button"
+        class="win-btn"
+        onclick={() => onMinimize && onMinimize()}
+        title="Minimize"
+        aria-label="Minimize"
+      >
+        <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.3">
+          <path d="M1.5 6h9" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="win-btn"
+        onclick={() => onToggleMaximize && onToggleMaximize()}
+        title="Maximize / Restore"
+        aria-label="Maximize"
+      >
+        <svg viewBox="0 0 12 12" width="10.5" height="10.5" fill="none" stroke="currentColor" stroke-width="1.25">
+          <rect x="1.75" y="1.75" width="8.5" height="8.5" rx="1.4" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="win-btn win-close"
+        onclick={() => onCloseWindow && onCloseWindow()}
+        title="Tutup"
+        aria-label="Tutup Jendela"
+      >
+        <svg viewBox="0 0 12 12" width="11" height="11" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+          <path d="M2.2 2.2 9.8 9.8M9.8 2.2 2.2 9.8" />
+        </svg>
+      </button>
+    </div>
+  {/if}
 </div>
 
 {#if contextMenuTab}
@@ -265,6 +336,12 @@
     padding-left: 78px;
   }
 
+  .tabbar.win {
+    height: 40px;
+    padding: 2px 6px 0 10px;
+    gap: 6px;
+  }
+
   .brand-btn {
     flex-shrink: 0;
     width: 30px;
@@ -308,9 +385,9 @@
   .tab-pill {
     position: relative;
     height: 30px;
-    min-width: 132px;
+    min-width: 138px;
     max-width: 210px;
-    padding: 0 9px 0 12px;
+    padding: 0 9px 0 11px;
     border-radius: 10px;
     border: 1px solid transparent;
     background: transparent;
@@ -321,6 +398,12 @@
     gap: 8px;
     cursor: pointer;
     transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+
+  .tabbar.win .tab-pill {
+    height: 29px;
+    border-radius: 999px;
+    padding: 0 10px 0 11px;
   }
 
   .tab-pill.pinned {
@@ -357,6 +440,12 @@
 
   .tab-pill.drag-over {
     border-left: 2px solid var(--accent);
+  }
+
+  .tab-planet {
+    flex-shrink: 0;
+    color: var(--text);
+    opacity: 0.92;
   }
 
   .priv-dot {
@@ -445,6 +534,37 @@
   .add-tab-btn:hover {
     background: var(--surface);
     opacity: 1;
+  }
+
+  .win-controls {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .win-btn {
+    width: 34px;
+    height: 28px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.88;
+    transition: background 0.12s ease, opacity 0.12s ease;
+  }
+
+  .win-btn:hover {
+    background: var(--surface);
+    opacity: 1;
+  }
+
+  .win-btn.win-close:hover {
+    background: rgba(232, 17, 35, 0.86);
+    color: #ffffff;
   }
 
   .tab-ctx {

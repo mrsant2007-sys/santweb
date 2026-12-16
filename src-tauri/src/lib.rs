@@ -26,8 +26,12 @@ use tauri::WebviewWindowBuilder;
 const START_PAGE_URL: &str = "santweb://start";
 const START_PAGE_TITLE: &str = "New Tab";
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), target_os = "windows"))]
+const CHROME_HEIGHT: f64 = 92.0;
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(target_os = "windows")))]
 const CHROME_HEIGHT: f64 = 82.0;
+#[cfg(target_os = "windows")]
+const WINDOWS_WEBVIEW2_ARGS: &str = "--disable-features=msEdgeReadingView,msEdgeTranslate,msEdgeSidebar,OptimizationHints,MediaRouter --disable-background-networking --disable-sync --disable-component-update --no-first-run --renderer-process-limit=2 --js-flags=--max-old-space-size=256";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const LEFT_RAIL_WIDTH: f64 = 0.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -449,7 +453,10 @@ fn spawn_tab_webview(
 
     let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(url))
         .user_agent(browser_user_agent())
-        .incognito(is_private)
+        .incognito(is_private);
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(WINDOWS_WEBVIEW2_ARGS);
+    let builder = builder
         .initialization_script_for_all_frames(shield_script)
         .on_navigation(move |target_url| {
             let scheme = target_url.scheme();
@@ -2041,6 +2048,54 @@ fn reject_ai_action(
     Ok(snapshot)
 }
 
+#[tauri::command]
+fn window_minimize(app: AppHandle, webview: Webview) -> Result<(), String> {
+    ensure_chrome(&webview)?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(window) = app.get_window("main") {
+        let _ = window.minimize();
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+fn window_toggle_maximize(app: AppHandle, webview: Webview) -> Result<(), String> {
+    ensure_chrome(&webview)?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(window) = app.get_window("main") {
+        if window.is_maximized().unwrap_or(false) {
+            let _ = window.unmaximize();
+        } else {
+            let _ = window.maximize();
+        }
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+fn window_close(app: AppHandle, webview: Webview) -> Result<(), String> {
+    ensure_chrome(&webview)?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(window) = app.get_window("main") {
+        let _ = window.close();
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+fn window_start_dragging(app: AppHandle, webview: Webview) -> Result<(), String> {
+    ensure_chrome(&webview)?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(window) = app.get_window("main") {
+        let _ = window.start_dragging();
+    }
+    let _ = app;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2080,7 +2135,11 @@ pub fn run() {
             ask_ai_agent,
             ask_ai_research,
             approve_ai_action,
-            reject_ai_action
+            reject_ai_action,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
+            window_start_dragging
         ])
         .setup(|app| {
             let settings = load_settings(app.handle());
@@ -2205,12 +2264,19 @@ pub fn run() {
                     .title_bar_style(tauri::TitleBarStyle::Overlay)
                     .hidden_title(true);
 
+                #[cfg(target_os = "windows")]
+                let window_builder = window_builder
+                    .decorations(false)
+                    .background_color(tauri::window::Color(12, 45, 168, 255));
+
                 let window = window_builder.build()?;
 
                 let logical = current_logical_size(&window);
 
                 let chrome_builder =
                     WebviewBuilder::new("chrome", WebviewUrl::App("index.html".into()));
+                #[cfg(target_os = "windows")]
+                let chrome_builder = chrome_builder.additional_browser_args(WINDOWS_WEBVIEW2_ARGS);
                 window.add_child(
                     chrome_builder,
                     LogicalPosition::new(0.0, 0.0),

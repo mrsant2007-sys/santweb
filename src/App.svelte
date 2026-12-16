@@ -88,6 +88,7 @@
 
   let viewportWidth = $state(typeof window !== "undefined" ? window.innerWidth : 1280);
   const isMac = $derived(platform === "macos");
+  const isWindows = $derived(platform === "windows");
   const isMobile = $derived(
     platform === "ios" || platform === "android" || viewportWidth <= 640,
   );
@@ -618,6 +619,23 @@
   }
 
   function handleGlobalKeyDown(e: KeyboardEvent) {
+    if (isWindows) {
+      if (e.key === "F5") {
+        e.preventDefault();
+        void invoke("reload_page").catch(() => {});
+        return;
+      }
+      if (e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        void invoke("go_back").catch(() => {});
+        return;
+      }
+      if (e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        void invoke("go_forward").catch(() => {});
+        return;
+      }
+    }
     const mod = isMac ? e.metaKey : e.ctrlKey;
     if (!mod) return;
     const key = e.key.toLowerCase();
@@ -719,13 +737,14 @@
       onSetTheme={setTheme}
     />
   {:else}
-  <header class="chrome-top" class:web-mode={!isStartPage}>
+  <header class="chrome-top" class:web-mode={!isStartPage} class:win-mode={isWindows}>
     <TabBar
       tabs={workspaceTabs}
       activeTabId={snapshot.active_tab_id}
       {activeWorkspace}
       closedTabsCount={snapshot.closed_tabs_count}
       {isMac}
+      {isWindows}
       onSwitchTab={switchTab}
       onCloseTab={closeTab}
       onCreateTab={createTab}
@@ -735,16 +754,20 @@
       onHibernateTab={hibernateTab}
       onReopenClosed={reopenClosedTab}
       onOpenWorkspaces={() => togglePanel("workspaces")}
+      onMinimize={() => invoke("window_minimize").catch(() => {})}
+      onToggleMaximize={() => invoke("window_toggle_maximize").catch(() => {})}
+      onCloseWindow={() => invoke("window_close").catch(() => {})}
+      onStartDrag={() => invoke("window_start_dragging").catch(() => {})}
     />
 
-    {#if !isStartPage}
-      <div class="toolbar">
+    {#if isWindows || !isStartPage}
+      <div class="toolbar" class:win-floating={isWindows}>
         <div class="nav-group">
           <button
             type="button"
             class="tool-btn"
             onclick={() => invoke("go_back").catch(() => {})}
-            title="Kembali (⌘[)"
+            title={isWindows ? "Kembali (Alt+←)" : "Kembali (⌘[)"}
             aria-label="Kembali"
           >
             ←
@@ -753,7 +776,7 @@
             type="button"
             class="tool-btn"
             onclick={() => invoke("go_forward").catch(() => {})}
-            title="Maju (⌘])"
+            title={isWindows ? "Maju (Alt+→)" : "Maju (⌘])"}
             aria-label="Maju"
           >
             →
@@ -763,21 +786,32 @@
             class="tool-btn"
             onclick={() =>
               invoke(activeTab?.is_loading ? "stop_loading" : "reload_page").catch(() => {})}
-            title={activeTab?.is_loading ? "Hentikan" : "Muat Ulang (⌘R)"}
+            title={activeTab?.is_loading ? "Hentikan" : isWindows ? "Muat Ulang (F5)" : "Muat Ulang (⌘R)"}
             aria-label="Muat Ulang"
           >
             {activeTab?.is_loading ? "×" : "↻"}
           </button>
         </div>
 
+        {#if isWindows}
+          <span class="win-divider" aria-hidden="true"></span>
+        {/if}
+
         <div class="address-pill" class:focused={addressFocused} class:private={activeTab?.is_private}>
-          <span
-            class="lock-dot"
-            class:secure={activeTab?.is_secure}
-            title={activeTab?.is_secure ? "Koneksi aman (HTTPS)" : "Koneksi tidak terenkripsi (HTTP)"}
-          >
-            {activeTab?.is_secure ? "🔒" : "⚠"}
-          </span>
+          {#if isStartPage}
+            <svg class="addr-search-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="11" cy="11" r="7.2" />
+              <path d="m20 20-3.8-3.8" />
+            </svg>
+          {:else}
+            <span
+              class="lock-dot"
+              class:secure={activeTab?.is_secure}
+              title={activeTab?.is_secure ? "Koneksi aman (HTTPS)" : "Koneksi tidak terenkripsi (HTTP)"}
+            >
+              {activeTab?.is_secure ? "🔒" : "⚠"}
+            </span>
+          {/if}
 
           <input
             bind:this={addressEl}
@@ -814,34 +848,53 @@
           </button>
         </div>
 
-        <div class="action-group">
-          <button
-            type="button"
-            class="pill-btn"
-            class:active={activePanel === "privacy"}
-            class:paused={isSiteShieldPaused}
-            onclick={() => togglePanel("privacy")}
-            title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield & RAM Saver"}
-          >
-            <span class="shield-dot"></span>
-            <span>{snapshot.total_blocked}</span>
-          </button>
+        {#if isWindows}
+          <span class="win-divider" aria-hidden="true"></span>
+        {/if}
 
-          <button
-            type="button"
-            class="pill-btn ai-pill"
-            class:active={activePanel === "ai"}
-            onclick={() => togglePanel("ai")}
-            title="SantWeb AI"
-          >
-            ✦ AI
-          </button>
+        <div class="action-group">
+          {#if !isStartPage}
+            <button
+              type="button"
+              class="pill-btn"
+              class:active={activePanel === "privacy"}
+              class:paused={isSiteShieldPaused}
+              onclick={() => togglePanel("privacy")}
+              title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield & RAM Saver"}
+            >
+              <span class="shield-dot"></span>
+              <span>{snapshot.total_blocked}</span>
+            </button>
+
+            <button
+              type="button"
+              class="pill-btn ai-pill"
+              class:active={activePanel === "ai"}
+              onclick={() => togglePanel("ai")}
+              title="SantWeb AI"
+            >
+              ✦ AI
+            </button>
+          {:else if isWindows}
+            <button
+              type="button"
+              class="tool-btn"
+              onclick={() => togglePanel("workspaces")}
+              title="Workspaces & Profil"
+              aria-label="Workspaces"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <circle cx="12" cy="8.5" r="3.5" />
+                <path d="M5.5 19a6.5 6.5 0 0 1 13 0" />
+              </svg>
+            </button>
+          {/if}
 
           <button
             type="button"
             class="tool-btn"
             onclick={() => togglePanel("settings")}
-            title="Pengaturan & Tema"
+            title="Pengaturan, Tema & RAM"
             aria-label="Pengaturan"
           >
             •••
@@ -851,7 +904,7 @@
     {/if}
   </header>
 
-  {#if !isStartPage}
+  {#if isWindows || !isStartPage}
     <Omnibox
       items={omniboxItems}
       selectedIndex={omniboxIndex}
@@ -862,11 +915,13 @@
 
   <main
     class="viewport"
-    class:start-mode={isStartPage}
+    class:start-mode={isStartPage && !isWindows}
+    class:win-mode={isWindows}
     class:panel-open={activePanel !== "none"}
   >
     {#if isStartPage}
       <StartPage
+        {isWindows}
         theme={snapshot.theme}
         totalBlocked={snapshot.total_blocked}
         {liveTabsCount}
@@ -883,7 +938,7 @@
 
   <SidebarPanel
     panel={activePanel}
-    compactTop={isStartPage}
+    compactTop={isStartPage && !isWindows}
     {snapshot}
     {activeTab}
     {chatMessages}
@@ -964,12 +1019,45 @@
     background: var(--chrome-web-bg);
   }
 
+  .chrome-top.win-mode {
+    height: 92px;
+    border-bottom: none;
+    background: transparent;
+  }
+
+  .chrome-top.win-mode.web-mode {
+    background: var(--chrome-web-bg);
+    border-bottom: 1px solid var(--border);
+  }
+
   .toolbar {
     height: var(--toolbar-height);
     padding: 0 10px;
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .toolbar.win-floating {
+    height: 42px;
+    margin: 4px 10px 6px;
+    padding: 0 10px;
+    border-radius: 14px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm), inset 0 1px 0 var(--glass-highlight);
+  }
+
+  .win-divider {
+    width: 1px;
+    height: 18px;
+    background: var(--border);
+    flex-shrink: 0;
+  }
+
+  .addr-search-ico {
+    color: var(--text-muted);
+    flex-shrink: 0;
   }
 
   .nav-group,
@@ -1101,6 +1189,10 @@
 
   .viewport.start-mode {
     top: var(--tabbar-height);
+  }
+
+  .viewport.win-mode {
+    top: 92px;
   }
 
   .viewport.panel-open {

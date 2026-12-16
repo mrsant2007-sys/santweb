@@ -181,6 +181,13 @@ fn write_private_file_atomic(path: &PathBuf, content: &str) {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
         }
+        #[cfg(target_os = "windows")]
+        {
+            // On Windows, fs::rename fails if the target file already exists
+            if path.exists() {
+                let _ = fs::remove_file(path);
+            }
+        }
         if fs::rename(&tmp_path, path).is_err() {
             let _ = fs::write(path, content);
             let _ = fs::remove_file(&tmp_path);
