@@ -1,0 +1,67 @@
+name: Build SantWeb Windows (WebView2 x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "src-tauri/**"
+      - "package.json"
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (WebView2)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Rust stable (MSVC x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build SantWeb Windows WebView2
+        run: npx tauri build
+
+      - name: Package Portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-portable | Out-Null
+          Copy-Item src-tauri/target/release/santweb.exe dist-portable/SantWeb.exe
+          if (Test-Path src-tauri/target/release/WebView2Loader.dll) {
+            Copy-Item src-tauri/target/release/WebView2Loader.dll dist-portable/
+          }
+          Compress-Archive -Path dist-portable/* -DestinationPath SantWeb-Windows-x64-Portable.zip -Force
+
+      - name: Upload Windows Portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: SantWeb-Windows-Portable-ZIP
+          path: SantWeb-Windows-x64-Portable.zip
+          if-no-files-found: error
+
+      - name: Upload Windows Installers (EXE & MSI)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SantWeb-Windows-Installers
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: warn

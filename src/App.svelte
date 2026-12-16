@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import StartPage from "./StartPage.svelte";
+  import MobileShell from "./components/MobileShell.svelte";
   import TabBar from "./components/TabBar.svelte";
   import Omnibox from "./components/Omnibox.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
@@ -85,8 +86,11 @@
   let toastText = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
+  let viewportWidth = $state(typeof window !== "undefined" ? window.innerWidth : 1280);
   const isMac = $derived(platform === "macos");
-  const isMobile = $derived(platform === "ios" || platform === "android");
+  const isMobile = $derived(
+    platform === "ios" || platform === "android" || viewportWidth <= 640,
+  );
   const activeWorkspace = $derived(
     snapshot.workspaces.find((w) => w.id === snapshot.active_workspace_id) ??
       snapshot.workspaces[0],
@@ -694,9 +698,27 @@
   });
 </script>
 
-<svelte:window onkeydown={handleGlobalKeyDown} />
+<svelte:window onkeydown={handleGlobalKeyDown} bind:innerWidth={viewportWidth} />
 
 <div class="shell" class:mobile={isMobile}>
+  {#if isMobile}
+    <MobileShell
+      {platform}
+      {snapshot}
+      tabs={workspaceTabs}
+      {activeTab}
+      {isStartPage}
+      onNavigate={navigate}
+      onCreateTab={createTab}
+      onSwitchTab={switchTab}
+      onCloseTab={closeTab}
+      onGoHome={() => createTab(false)}
+      onBack={() => invoke("go_back").catch(() => {})}
+      onForward={() => invoke("go_forward").catch(() => {})}
+      onOpenPanel={(p) => syncPanel(p)}
+      onSetTheme={setTheme}
+    />
+  {:else}
   <header class="chrome-top" class:web-mode={!isStartPage}>
     <TabBar
       tabs={workspaceTabs}
@@ -855,15 +877,9 @@
         onOpenPanel={(p) => syncPanel(p)}
         onHibernateIdle={() => hibernateIdleTabs(false)}
       />
-    {:else if isMobile && activeTab}
-      <iframe
-        class="mobile-frame"
-        src={activeTab.url}
-        title={activeTab.title}
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-      ></iframe>
     {/if}
   </main>
+  {/if}
 
   <SidebarPanel
     panel={activePanel}
@@ -1091,12 +1107,7 @@
     right: min(var(--sidebar-width), 42vw);
   }
 
-  .mobile-frame {
-    width: 100%;
-    height: 100%;
-    border: none;
-    background: #fff;
-  }
+
 
   .toast {
     position: fixed;
