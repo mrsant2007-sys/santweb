@@ -30,8 +30,6 @@ const START_PAGE_TITLE: &str = "New Tab";
 const CHROME_HEIGHT: f64 = 92.0;
 #[cfg(all(not(any(target_os = "android", target_os = "ios")), not(target_os = "windows")))]
 const CHROME_HEIGHT: f64 = 82.0;
-#[cfg(target_os = "windows")]
-const WINDOWS_WEBVIEW2_ARGS: &str = "--disable-features=msEdgeReadingView,msEdgeTranslate,msEdgeSidebar,OptimizationHints,MediaRouter --disable-background-networking --disable-sync --disable-component-update --no-first-run";
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const LEFT_RAIL_WIDTH: f64 = 0.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -348,6 +346,9 @@ fn current_logical_size(window: &Window) -> LogicalSize<f64> {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn apply_layout(app: &AppHandle, window: &Window) {
     let logical = current_logical_size(window);
+    if logical.width < 10.0 || logical.height < 10.0 {
+        return;
+    }
     let width = logical.width.max(1.0);
     let height = logical.height.max(1.0);
 
@@ -394,15 +395,9 @@ fn apply_layout(app: &AppHandle, window: &Window) {
                     size: LogicalSize::new(content_width, content_height).into(),
                 });
                 let _ = wv.show();
-                let _ = wv.set_focus();
             } else {
                 let _ = wv.hide();
             }
-        }
-    }
-    if active_is_start {
-        if let Some(chrome) = app.get_webview("chrome") {
-            let _ = chrome.set_focus();
         }
     }
 }
@@ -459,10 +454,7 @@ fn spawn_tab_webview(
 
     let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(url))
         .user_agent(browser_user_agent())
-        .incognito(is_private);
-    #[cfg(target_os = "windows")]
-    let builder = builder.additional_browser_args(WINDOWS_WEBVIEW2_ARGS);
-    let builder = builder
+        .incognito(is_private)
         .initialization_script_for_all_frames(shield_script)
         .on_navigation(move |target_url| {
             let scheme = target_url.scheme();
@@ -686,7 +678,7 @@ fn get_browser_state(
 }
 
 #[tauri::command]
-fn create_tab(
+async fn create_tab(
     app: AppHandle,
     webview: Webview,
     url: Option<String>,
@@ -770,7 +762,7 @@ fn create_tab(
 }
 
 #[tauri::command]
-fn switch_tab(
+async fn switch_tab(
     app: AppHandle,
     webview: Webview,
     tab_id: String,
@@ -867,7 +859,7 @@ fn pin_tab(
 }
 
 #[tauri::command]
-fn duplicate_tab(
+async fn duplicate_tab(
     app: AppHandle,
     webview: Webview,
     tab_id: String,
@@ -886,11 +878,11 @@ fn duplicate_tab(
     } else {
         Some(source.url)
     };
-    create_tab(app, webview, url_opt, Some(source.is_private))
+    create_tab(app, webview, url_opt, Some(source.is_private)).await
 }
 
 #[tauri::command]
-fn hibernate_tab(
+async fn hibernate_tab(
     app: AppHandle,
     webview: Webview,
     tab_id: String,
@@ -934,7 +926,7 @@ fn hibernate_tab(
 }
 
 #[tauri::command]
-fn hibernate_idle_tabs(
+async fn hibernate_idle_tabs(
     app: AppHandle,
     webview: Webview,
 ) -> Result<BrowserSnapshot, String> {
@@ -982,7 +974,7 @@ fn hibernate_idle_tabs(
 }
 
 #[tauri::command]
-fn reopen_closed_tab(
+async fn reopen_closed_tab(
     app: AppHandle,
     webview: Webview,
 ) -> Result<BrowserSnapshot, String> {
@@ -1138,7 +1130,7 @@ fn create_workspace(
 }
 
 #[tauri::command]
-fn switch_workspace(
+async fn switch_workspace(
     app: AppHandle,
     webview: Webview,
     workspace_id: String,
@@ -1268,7 +1260,7 @@ fn set_omnibox_height(app: AppHandle, webview: Webview, height: f64) -> Result<(
 }
 
 #[tauri::command]
-fn close_tab(
+async fn close_tab(
     app: AppHandle,
     webview: Webview,
     tab_id: String,
@@ -1355,7 +1347,7 @@ fn close_tab(
 }
 
 #[tauri::command]
-fn navigate_to(
+async fn navigate_to(
     app: AppHandle,
     webview: Webview,
     raw_input: String,
@@ -1750,7 +1742,7 @@ fn toggle_site_shield(
 }
 
 #[tauri::command]
-fn clear_browsing_data(app: AppHandle, webview: Webview) -> Result<String, String> {
+async fn clear_browsing_data(app: AppHandle, webview: Webview) -> Result<String, String> {
     ensure_chrome(&webview)?;
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2003,7 +1995,7 @@ async fn ask_ai_research(
 }
 
 #[tauri::command]
-fn approve_ai_action(
+async fn approve_ai_action(
     app: AppHandle,
     webview: Webview,
     action_id: String,
@@ -2023,10 +2015,10 @@ fn approve_ai_action(
 
     match action.action_type.as_str() {
         "OPEN_TAB" => {
-            create_tab(app.clone(), webview.clone(), Some(action.target), Some(false))?;
+            create_tab(app.clone(), webview.clone(), Some(action.target), Some(false)).await?;
         }
         "NAVIGATE" | "SEARCH" => {
-            navigate_to(app.clone(), webview.clone(), action.target)?;
+            navigate_to(app.clone(), webview.clone(), action.target).await?;
         }
         _ => {}
     }
@@ -2283,8 +2275,6 @@ pub fn run() {
 
                 let chrome_builder =
                     WebviewBuilder::new("chrome", WebviewUrl::App("index.html".into()));
-                #[cfg(target_os = "windows")]
-                let chrome_builder = chrome_builder.additional_browser_args(WINDOWS_WEBVIEW2_ARGS);
                 window.add_child(
                     chrome_builder,
                     LogicalPosition::new(0.0, 0.0),

@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "chrome-capability",
   "description": "Isolates Tauri core capabilities strictly to the browser chrome UI webview.",
-  "windows": ["main"],
+  "windows": ["main", "chrome"],
   "webviews": ["chrome"],
   "permissions": [
     "core:default",
