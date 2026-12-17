@@ -98,21 +98,25 @@ jobs:
 
       - name: Build unsigned iOS app & package IPA
         run: |
-          npx tauri ios build --debug --export-method debugging || true
+          mkdir -p src-tauri/gen/apple/assets src-tauri/gen/apple/Externals/arm64/release
           cd src-tauri/gen/apple
-          SCHEME=$(xcodebuild -list -json | python3 -c "import sys,json; print(json.load(sys.stdin)['project']['schemes'][0])")
           xcodebuild \
-            -project *.xcodeproj \
-            -scheme "$SCHEME" \
-            -configuration Release \
+            -project santweb.xcodeproj \
+            -scheme santweb_iOS \
+            -configuration release \
             -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -derivedDataPath build \
+            ARCHS=arm64 \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
             build
+          rm -rf Payload SantWeb-iOS-unsigned.ipa
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/*.app Payload/
+          cp -R build/Build/Products/release-iphoneos/*.app Payload/
           zip -qr SantWeb-iOS-unsigned.ipa Payload
 
       - name: Upload iOS IPA artifact
