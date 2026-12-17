@@ -44,7 +44,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            node -e "require('fs').writeFileSync('no-updater.json', JSON.stringify({ bundle: { createUpdaterArtifacts: false } }))"
+            npx tauri build --config no-updater.json
           } else {
             npx tauri build
           }
