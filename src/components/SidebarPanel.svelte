@@ -47,6 +47,11 @@
     onRejectAction,
     onToggleAiConfig,
     onChangeAiDraft,
+    updateStatus = "idle",
+    updateVersion = "",
+    updateProgress = 0,
+    onCheckUpdate,
+    onInstallUpdate,
   }: {
     panel: PanelKind;
     compactTop?: boolean;
@@ -80,6 +85,11 @@
     onRejectAction: (actionId: string) => void;
     onToggleAiConfig: () => void;
     onChangeAiDraft: (field: "provider" | "model" | "key", value: string) => void;
+    updateStatus?: "idle" | "checking" | "available" | "downloading" | "uptodate" | "error";
+    updateVersion?: string;
+    updateProgress?: number;
+    onCheckUpdate?: () => void;
+    onInstallUpdate?: () => void;
   } = $props();
 
   let aiMode = $state<"chat" | "research">("chat");
@@ -528,6 +538,39 @@
               </button>
             {/each}
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Pembaruan Aplikasi (Auto-Update)</div>
+          <p class="muted">
+            {#if updateStatus === "checking"}
+              Mengecek pembaruan terbaru di GitHub Releases...
+            {:else if updateStatus === "available"}
+              SantWeb v{updateVersion} tersedia dan siap dipasang otomatis.
+            {:else if updateStatus === "downloading"}
+              Mengunduh &amp; memasang pembaruan{updateProgress > 0 ? ` (${updateProgress}%)` : "..."} — aplikasi akan restart otomatis.
+            {:else if updateStatus === "uptodate"}
+              SantWeb sudah menggunakan versi terbaru.
+            {:else if updateStatus === "error"}
+              Belum ada rilis pembaruan atau koneksi offline.
+            {:else}
+              Auto-Update aktif untuk macOS &amp; Windows (GitHub Releases).
+            {/if}
+          </p>
+          {#if updateStatus === "available" && onInstallUpdate}
+            <button type="button" class="primary-btn" onclick={onInstallUpdate}>
+              Download &amp; Pasang v{updateVersion}
+            </button>
+          {:else if onCheckUpdate}
+            <button
+              type="button"
+              class="ghost-btn"
+              disabled={updateStatus === "checking" || updateStatus === "downloading"}
+              onclick={onCheckUpdate}
+            >
+              {updateStatus === "checking" ? "Mengecek..." : "Cek Update Sekarang"}
+            </button>
+          {/if}
         </div>
 
         <div class="card">

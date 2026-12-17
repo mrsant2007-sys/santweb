@@ -41,6 +41,18 @@
     },
     "android": {
       "minSdkVersion": 24
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVGRjBDQ0FCNDI2MEMxRjAKUldUd3dXQkNxOHp3N3pvc2lGUEludnYzdmgrS25Kb1oxM2pvWmE4dGhTbllKZnJIMjl6dVZQQngK",
+      "endpoints": [
+        "https://github.com/mrsant2007-sys/santweb/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

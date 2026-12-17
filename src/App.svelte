@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import { check, type Update } from "@tauri-apps/plugin-updater";
+  import { relaunch } from "@tauri-apps/plugin-process";
   import StartPage from "./StartPage.svelte";
   import MobileShell from "./components/MobileShell.svelte";
   import TabBar from "./components/TabBar.svelte";
@@ -85,6 +87,12 @@
 
   let toastText = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let updateStatus = $state<"idle" | "checking" | "available" | "downloading" | "uptodate" | "error">("idle");
+  let updateVersion = $state("");
+  let updateProgress = $state(0);
+  let updateBannerDismissed = $state(false);
+  let pendingUpdate: Update | null = null;
 
   let viewportWidth = $state(typeof window !== "undefined" ? window.innerWidth : 1280);
   const isMac = $derived(platform === "macos");
@@ -680,6 +688,54 @@
     }
   }
 
+  async function checkForUpdates(silent = false) {
+    if (isMobile) return;
+    updateStatus = "checking";
+    try {
+      const found = await check();
+      if (found) {
+        pendingUpdate = found;
+        updateVersion = found.version;
+        updateStatus = "available";
+        updateBannerDismissed = false;
+        if (!silent) showToast(`SantWeb v${found.version} tersedia!`);
+      } else {
+        pendingUpdate = null;
+        updateStatus = "uptodate";
+        if (!silent) showToast("SantWeb sudah versi terbaru.");
+      }
+    } catch {
+      updateStatus = silent ? "idle" : "error";
+      if (!silent) showToast("Belum ada rilis pembaruan atau sedang offline.");
+    }
+  }
+
+  async function installPendingUpdate() {
+    if (!pendingUpdate || updateStatus === "downloading") return;
+    updateStatus = "downloading";
+    updateProgress = 0;
+    let downloaded = 0;
+    let total = 0;
+    try {
+      await pendingUpdate.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? 0;
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (total > 0) {
+            updateProgress = Math.min(99, Math.round((downloaded / total) * 100));
+          }
+        } else if (event.event === "Finished") {
+          updateProgress = 100;
+        }
+      });
+      await relaunch();
+    } catch (err) {
+      updateStatus = "available";
+      showToast(`Gagal memasang update: ${String(err)}`);
+    }
+  }
+
   onMount(() => {
     let unlisten: (() => void) | null = null;
 
@@ -704,6 +760,11 @@
       }
     })();
 
+    // Silently check for desktop updates 3.5s after startup
+    const updateTimer = setTimeout(() => {
+      void checkForUpdates(true);
+    }, 3500);
+
     // Poll idle tab hibernation every 30 seconds to keep RAM low
     const idleInterval = setInterval(() => {
       if (snapshot.hibernation_minutes > 0) {
@@ -712,6 +773,7 @@
     }, 30_000);
 
     return () => {
+      clearTimeout(updateTimer);
       clearInterval(idleInterval);
       if (unlisten) unlisten();
     };
@@ -971,6 +1033,11 @@
     onRejectAction={rejectAiAction}
     onToggleAiConfig={() => (aiConfigOpen = !aiConfigOpen)}
     onChangeAiDraft={handleChangeAiDraft}
+    {updateStatus}
+    {updateVersion}
+    {updateProgress}
+    onCheckUpdate={() => checkForUpdates(false)}
+    onInstallUpdate={installPendingUpdate}
   />
 
   <CommandPalette
@@ -989,6 +1056,22 @@
     onOpenAi={() => syncPanel("ai")}
     onOpenPrivacy={() => syncPanel("privacy")}
   />
+
+  {#if !isMobile && !updateBannerDismissed && (updateStatus === "available" || updateStatus === "downloading")}
+    <div class="update-banner" role="status">
+      <span class="update-label">
+        {#if updateStatus === "downloading"}
+          Mengunduh SantWeb v{updateVersion}{updateProgress > 0 ? ` (${updateProgress}%)` : "..."}
+        {:else}
+          SantWeb v{updateVersion} tersedia
+        {/if}
+      </span>
+      {#if updateStatus === "available"}
+        <button type="button" class="update-now" onclick={installPendingUpdate}>Update</button>
+        <button type="button" class="update-later" onclick={() => (updateBannerDismissed = true)}>×</button>
+      {/if}
+    </div>
+  {/if}
 
   {#if toastText}
     <div class="toast" role="status">{toastText}</div>
@@ -1202,6 +1285,46 @@
   }
 
 
+
+  .update-banner {
+    position: fixed;
+    bottom: 18px;
+    right: 18px;
+    z-index: 145;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--sidebar-bg);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: var(--shadow-lg);
+  }
+
+  .update-now {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: none;
+    background: var(--accent);
+    color: var(--accent-text);
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .update-later {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 14px;
+    cursor: pointer;
+  }
 
   .toast {
     position: fixed;
