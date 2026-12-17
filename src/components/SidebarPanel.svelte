@@ -17,6 +17,7 @@
   let {
     panel,
     compactTop = false,
+    isMobile = false,
     snapshot,
     activeTab,
     chatMessages,
@@ -55,6 +56,7 @@
   }: {
     panel: PanelKind;
     compactTop?: boolean;
+    isMobile?: boolean;
     snapshot: BrowserSnapshot;
     activeTab: TabMeta | undefined;
     chatMessages: ChatMessage[];
@@ -151,7 +153,7 @@
 </script>
 
 {#if panel !== "none"}
-  <aside class="sidebar" class:compact-top={compactTop} aria-label="Panel Samping SantWeb">
+  <aside class="sidebar" class:compact-top={compactTop} class:mobile={isMobile} aria-label="Panel Samping SantWeb">
     <header class="side-head">
       <h2>
         {#if panel === "ai"}
@@ -613,6 +615,24 @@
 
   .sidebar.compact-top {
     top: var(--tabbar-height);
+  }
+
+  .sidebar.mobile {
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    min-width: 0;
+    border-left: none;
+    z-index: 95;
+    padding-top: max(env(safe-area-inset-top, 0px), 12px);
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), 12px);
+  }
+
+  .sidebar.mobile input,
+  .sidebar.mobile select {
+    font-size: 16px;
   }
 
   .side-head {

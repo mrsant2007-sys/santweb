@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    SEARCH_ENGINES,
     START_PAGE_URL,
     extractHost,
     type BrowserSnapshot,
@@ -41,6 +42,7 @@
     tabs,
     activeTab,
     isStartPage,
+    isBookmarked = false,
     onNavigate,
     onCreateTab,
     onSwitchTab,
@@ -48,14 +50,18 @@
     onGoHome,
     onBack,
     onForward,
+    onReload,
+    onToggleBookmark,
     onOpenPanel,
     onSetTheme,
+    onOverlayChange,
   }: {
     platform: string;
     snapshot: BrowserSnapshot;
     tabs: TabMeta[];
     activeTab: TabMeta | undefined;
     isStartPage: boolean;
+    isBookmarked?: boolean;
     onNavigate: (input: string) => void;
     onCreateTab: (isPrivate?: boolean) => void;
     onSwitchTab: (id: string) => void;
@@ -63,8 +69,11 @@
     onGoHome: () => void;
     onBack: () => void;
     onForward: () => void;
+    onReload?: () => void;
+    onToggleBookmark?: () => void;
     onOpenPanel: (panel: PanelKind) => void;
     onSetTheme: (theme: ThemeId) => void;
+    onOverlayChange?: (open: boolean) => void;
   } = $props();
 
   let query = $state("");
@@ -73,11 +82,22 @@
   let newName = $state("");
   let newUrl = $state("");
   let sheet = $state<"none" | "tabs" | "menu">("none");
+  let urlEditorOpen = $state(false);
+  let urlInputEl = $state<HTMLInputElement | null>(null);
 
   const isIosStyle = $derived(platform === "ios" || platform === "macos");
+  const isNativeIos = $derived(platform === "ios");
   const isDarkMode = $derived(
     snapshot.theme === "monolith" || snapshot.theme === "arcane" || snapshot.theme === "prism",
   );
+  const engineName = $derived(
+    SEARCH_ENGINES.find((e) => e.id === snapshot.search_engine)?.name ?? "DuckDuckGo",
+  );
+
+  // Hide native iOS WKWebView whenever any sheet or inline URL editor is open
+  $effect(() => {
+    onOverlayChange?.(sheet !== "none" || urlEditorOpen);
+  });
 
   function saveShortcuts(next: MobileShortcut[]) {
     shortcuts = next;
@@ -92,8 +112,20 @@
     e.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) return;
+    urlEditorOpen = false;
+    urlInputEl?.blur();
     onNavigate(trimmed);
     query = "";
+  }
+
+  function openUrlEditor() {
+    query = activeTab && activeTab.url !== START_PAGE_URL ? activeTab.url : "";
+    sheet = "none";
+    urlEditorOpen = true;
+    setTimeout(() => {
+      urlInputEl?.focus();
+      urlInputEl?.select();
+    }, 20);
   }
 
   function submitAddShortcut(e: Event) {
@@ -115,6 +147,7 @@
 
   function openMenuAction(panel: PanelKind) {
     sheet = "none";
+    urlEditorOpen = false;
     onOpenPanel(panel);
   }
 </script>
@@ -126,7 +159,10 @@
       <button
         type="button"
         class="tab-count-pill"
-        onclick={() => (sheet = sheet === "tabs" ? "none" : "tabs")}
+        onclick={() => {
+          urlEditorOpen = false;
+          sheet = sheet === "tabs" ? "none" : "tabs";
+        }}
         aria-label="Daftar Tab"
       >
         {tabs.length}
@@ -134,7 +170,11 @@
       <button
         type="button"
         class="m-icon-btn"
-        onclick={() => onCreateTab(false)}
+        onclick={() => {
+          sheet = "none";
+          urlEditorOpen = false;
+          onCreateTab(false);
+        }}
         aria-label="Tab Baru"
       >
         +
@@ -142,22 +182,31 @@
     </div>
 
     {#if !isStartPage && activeTab}
-      <button
-        type="button"
-        class="m-url-chip"
-        onclick={() => {
-          query = activeTab.url;
-          onGoHome();
-        }}
-      >
-        <span class="truncate">{extractHost(activeTab.url) || activeTab.title}</span>
-      </button>
+      <div class="m-url-bar">
+        <button
+          type="button"
+          class="m-url-chip"
+          class:private={activeTab.is_private}
+          onclick={openUrlEditor}
+        >
+          <span class="m-lock">{activeTab.is_secure ? "🔒" : "⚠"}</span>
+          <span class="truncate">{extractHost(activeTab.url) || activeTab.title}</span>
+        </button>
+        {#if onReload}
+          <button type="button" class="m-icon-btn m-reload-btn" onclick={onReload} aria-label="Muat Ulang">
+            ↻
+          </button>
+        {/if}
+      </div>
     {/if}
 
     <button
       type="button"
       class="m-icon-btn"
-      onclick={() => (sheet = sheet === "menu" ? "none" : "menu")}
+      onclick={() => {
+        urlEditorOpen = false;
+        sheet = sheet === "menu" ? "none" : "menu";
+      }}
       aria-label="Menu"
     >
       {#if isIosStyle}
@@ -172,6 +221,11 @@
   <main class="m-content">
     {#if isStartPage}
       <div class="m-start">
+        <div class="m-brand">
+          <span class="m-brand-title">SantWeb</span>
+          <span class="m-brand-sub">{engineName} · Shield Aktif</span>
+        </div>
+
         <form class="m-search-pill" onsubmit={submitSearch}>
           <svg
             class="m-search-ico"
@@ -188,18 +242,30 @@
           </svg>
 
           <input
-            type="text"
+            type="search"
+            inputmode="search"
+            enterkeyhint="go"
             bind:value={query}
-            placeholder="Search or type a URL..."
+            placeholder="Cari atau ketik alamat web..."
             autocomplete="off"
+            autocapitalize="none"
+            autocorrect="off"
             spellcheck="false"
           />
 
-          <button type="submit" class="m-mic-btn" aria-label="Cari">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-              <rect x="9" y="3" width="6" height="11" rx="3" />
-              <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-            </svg>
+          {#if query.length > 0}
+            <button
+              type="button"
+              class="m-clear-btn"
+              onclick={() => (query = "")}
+              aria-label="Hapus teks"
+            >
+              ×
+            </button>
+          {/if}
+
+          <button type="submit" class="m-go-btn" aria-label="Buka">
+            →
           </button>
         </form>
 
@@ -251,19 +317,25 @@
 
         {#if addOpen}
           <form class="m-add-form" onsubmit={submitAddShortcut}>
-            <input type="text" bind:value={newName} placeholder="Nama" maxlength="16" />
-            <input type="text" bind:value={newUrl} placeholder="https://..." required />
+            <input type="text" bind:value={newName} placeholder="Nama pintasan" maxlength="16" />
+            <input type="url" inputmode="url" bind:value={newUrl} placeholder="https://..." required />
             <button type="submit">Tambah</button>
           </form>
         {/if}
       </div>
     {:else if activeTab}
-      <iframe
-        class="m-frame"
-        src={activeTab.url}
-        title={activeTab.title}
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-      ></iframe>
+      {#if isNativeIos}
+        <div class="m-native-stage" aria-label={activeTab.title}>
+          <span class="m-native-hint">Memuat {extractHost(activeTab.url) || activeTab.title}...</span>
+        </div>
+      {:else}
+        <iframe
+          class="m-frame"
+          src={activeTab.url}
+          title={activeTab.title}
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+        ></iframe>
+      {/if}
     {/if}
   </main>
 
@@ -275,7 +347,11 @@
       type="button"
       class="nav-btn home-btn"
       class:active={isStartPage}
-      onclick={onGoHome}
+      onclick={() => {
+        sheet = "none";
+        urlEditorOpen = false;
+        onGoHome();
+      }}
       aria-label="Beranda"
     >
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -285,7 +361,10 @@
     <button
       type="button"
       class="nav-btn"
-      onclick={() => (sheet = sheet === "tabs" ? "none" : "tabs")}
+      onclick={() => {
+        urlEditorOpen = false;
+        sheet = sheet === "tabs" ? "none" : "tabs";
+      }}
       aria-label="Tab"
     >
       <span class="nav-tab-box">{tabs.length}</span>
@@ -293,7 +372,10 @@
     <button
       type="button"
       class="nav-btn"
-      onclick={() => (sheet = sheet === "menu" ? "none" : "menu")}
+      onclick={() => {
+        urlEditorOpen = false;
+        sheet = sheet === "menu" ? "none" : "menu";
+      }}
       aria-label="Menu"
     >
       {#if isIosStyle}
@@ -304,7 +386,62 @@
     </button>
   </nav>
 
-  <!-- Backdrop + Glass Bottom Sheets -->
+  <!-- Inline URL / Search Editor Overlay (when tapping URL bar on a loaded page) -->
+  {#if urlEditorOpen}
+    <div class="url-overlay">
+      <form class="url-overlay-bar" onsubmit={submitSearch}>
+        <input
+          bind:this={urlInputEl}
+          type="search"
+          inputmode="url"
+          enterkeyhint="go"
+          bind:value={query}
+          placeholder="Cari atau ketik URL..."
+          autocomplete="off"
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck="false"
+        />
+        {#if query.length > 0}
+          <button type="button" class="m-clear-btn" onclick={() => (query = "")} aria-label="Hapus">×</button>
+        {/if}
+        <button type="button" class="url-cancel" onclick={() => (urlEditorOpen = false)}>Batal</button>
+      </form>
+
+      {#if snapshot.bookmarks.length > 0 || snapshot.history.length > 0}
+        <div class="url-quick-list">
+          {#each snapshot.bookmarks.slice(0, 4) as bm (bm.id)}
+            <button
+              type="button"
+              class="url-quick-row"
+              onclick={() => {
+                urlEditorOpen = false;
+                onNavigate(bm.url);
+              }}
+            >
+              <span>★</span>
+              <span class="truncate">{bm.title}</span>
+            </button>
+          {/each}
+          {#each snapshot.history.slice(0, 5) as h (h.id)}
+            <button
+              type="button"
+              class="url-quick-row"
+              onclick={() => {
+                urlEditorOpen = false;
+                onNavigate(h.url);
+              }}
+            >
+              <span>↺</span>
+              <span class="truncate">{h.title}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Backdrop + Bottom Sheets -->
   {#if sheet !== "none"}
     <button
       type="button"
@@ -317,7 +454,7 @@
       <section class="glass-sheet" aria-label="Daftar Tab">
         <div class="sheet-handle"></div>
         <header class="sheet-head">
-          <h3>Tabs</h3>
+          <h3>Tabs ({tabs.length})</h3>
           <button type="button" class="done-btn" onclick={() => (sheet = "none")}>Done</button>
         </header>
 
@@ -332,7 +469,7 @@
                   sheet = "none";
                 }}
               >
-                <span class="sheet-tab-ico">
+                <span class="sheet-tab-ico" class:private={tab.is_private}>
                   {(tab.url === START_PAGE_URL ? "S" : (extractHost(tab.url)[0] || "W")).toUpperCase()}
                 </span>
                 <span class="sheet-tab-text">
@@ -352,22 +489,47 @@
           {/each}
         </div>
 
-        <button
-          type="button"
-          class="sheet-new-tab"
-          onclick={() => {
-            onCreateTab(false);
-            sheet = "none";
-          }}
-        >
-          + New Tab
-        </button>
+        <div class="sheet-tab-actions">
+          <button
+            type="button"
+            class="sheet-new-tab"
+            onclick={() => {
+              onCreateTab(false);
+              sheet = "none";
+            }}
+          >
+            + New Tab
+          </button>
+          <button
+            type="button"
+            class="sheet-new-tab private-btn"
+            onclick={() => {
+              onCreateTab(true);
+              sheet = "none";
+            }}
+          >
+            + Private
+          </button>
+        </div>
       </section>
     {:else if sheet === "menu"}
       <section class="glass-sheet menu-sheet" aria-label="Menu SantWeb">
         <div class="sheet-handle"></div>
 
         <div class="menu-list">
+          {#if !isStartPage && onToggleBookmark}
+            <button
+              type="button"
+              class="menu-item"
+              onclick={() => {
+                onToggleBookmark();
+                sheet = "none";
+              }}
+            >
+              <span>{isBookmarked ? "★" : "☆"}</span>
+              <span>{isBookmarked ? "Hapus Bookmark Halaman Ini" : "Simpan ke Bookmarks"}</span>
+            </button>
+          {/if}
           <button type="button" class="menu-item" onclick={() => openMenuAction("bookmarks")}>
             <span>☆</span>
             <span>Bookmarks</span>
@@ -414,29 +576,30 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-top: max(env(safe-area-inset-top, 0px), 12px);
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), 8px);
   }
 
   .m-top {
-    height: 52px;
-    padding: 0 16px;
+    height: 54px;
+    padding: 0 14px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     flex-shrink: 0;
   }
 
   .m-top-left {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
+    flex-shrink: 0;
   }
 
   .tab-count-pill {
-    min-width: 28px;
-    height: 28px;
+    min-width: 30px;
+    height: 30px;
     padding: 0 8px;
     border-radius: 9px;
     border: 1px solid var(--border-strong);
@@ -450,8 +613,8 @@
   }
 
   .m-icon-btn {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     border: none;
     border-radius: 10px;
     background: transparent;
@@ -460,20 +623,46 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .m-url-bar {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .m-url-chip {
     flex: 1;
     min-width: 0;
-    height: 32px;
+    height: 34px;
     padding: 0 12px;
     border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-strong);
     color: var(--text);
-    font-size: 12.5px;
-    text-align: center;
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
     overflow: hidden;
+  }
+
+  .m-url-chip.private {
+    border-color: var(--private);
+  }
+
+  .m-lock {
+    font-size: 11px;
+    opacity: 0.85;
+    flex-shrink: 0;
+  }
+
+  .m-reload-btn {
+    font-size: 17px;
   }
 
   .truncate {
@@ -493,28 +682,46 @@
 
   .m-start {
     flex: 1;
-    padding: 24px 20px 96px;
+    padding: 20px 18px 80px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 24px;
+    gap: 22px;
   }
 
+  .m-brand {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .m-brand-title {
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    color: var(--text);
+  }
+
+  .m-brand-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  /* Zero backdrop-filter here so typing in iOS WKWebView stays 60-120fps with zero lag */
   .m-search-pill {
     width: 100%;
     max-width: 420px;
     height: 50px;
-    padding: 0 10px 0 16px;
+    padding: 0 8px 0 16px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
-    background: var(--surface);
-    box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-highlight);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: var(--sidebar-bg);
+    box-shadow: var(--shadow-sm);
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
 
   .m-search-ico {
@@ -528,24 +735,48 @@
     border: none;
     outline: none;
     background: transparent;
-    font-size: 15px;
+    font-size: 16px;
     color: var(--text);
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  .m-search-pill input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
   }
 
   .m-search-pill input::placeholder {
     color: var(--text-muted);
   }
 
-  .m-mic-btn {
-    width: 34px;
-    height: 34px;
+  .m-clear-btn {
+    width: 28px;
+    height: 28px;
     border: none;
     border-radius: 50%;
-    background: transparent;
-    color: var(--text);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 17px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .m-go-btn {
+    width: 36px;
+    height: 36px;
+    border: none;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-text);
+    font-size: 16px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
   }
 
   .m-shortcuts {
@@ -557,13 +788,13 @@
   }
 
   .m-tile {
-    width: 52px;
-    height: 52px;
+    width: 54px;
+    height: 54px;
     border-radius: 16px;
     border: 1px solid var(--border);
-    background: var(--surface);
+    background: var(--surface-strong);
     color: var(--text);
-    box-shadow: var(--shadow-sm), inset 0 1px 0 var(--glass-highlight);
+    box-shadow: var(--shadow-sm);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -578,7 +809,7 @@
   .m-add-form {
     width: 100%;
     max-width: 360px;
-    padding: 10px;
+    padding: 12px;
     border-radius: 16px;
     border: 1px solid var(--border-strong);
     background: var(--sidebar-bg);
@@ -588,23 +819,38 @@
   }
 
   .m-add-form input {
-    padding: 9px 11px;
+    padding: 10px 12px;
     border-radius: 10px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text);
-    font-size: 13px;
+    font-size: 16px;
     outline: none;
   }
 
   .m-add-form button {
-    padding: 9px;
+    padding: 10px;
     border-radius: 10px;
     border: none;
     background: var(--accent);
     color: var(--accent-text);
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 700;
+  }
+
+  .m-native-stage {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface-muted);
+  }
+
+  .m-native-hint {
+    font-size: 13px;
+    color: var(--text-muted);
   }
 
   .m-frame {
@@ -615,10 +861,10 @@
   }
 
   .m-bottom-nav {
-    height: 56px;
-    padding: 0 14px;
+    height: 60px;
+    padding: 0 12px;
     border-top: 1px solid var(--border);
-    background: var(--chrome-bg);
+    background: var(--sidebar-bg);
     display: flex;
     align-items: center;
     justify-content: space-around;
@@ -626,20 +872,20 @@
   }
 
   .m-bottom-nav.floating {
-    margin: 0 14px 12px;
+    margin: 6px 14px 10px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
-    box-shadow: var(--shadow-lg);
+    box-shadow: var(--shadow-sm);
   }
 
   .nav-btn {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
     border: none;
     border-radius: 50%;
     background: transparent;
     color: var(--text);
-    font-size: 17px;
+    font-size: 18px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -651,22 +897,85 @@
   }
 
   .nav-tab-box {
-    width: 22px;
-    height: 22px;
+    width: 23px;
+    height: 23px;
     border-radius: 6px;
-    border: 1.7px solid currentColor;
-    font-size: 11px;
+    border: 1.8px solid currentColor;
+    font-size: 11.5px;
     font-weight: 700;
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
 
+  .url-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 85;
+    background: var(--sidebar-bg);
+    padding: calc(max(env(safe-area-inset-top, 0px), 12px) + 10px) 14px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .url-overlay-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px 6px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--accent);
+    background: var(--surface);
+  }
+
+  .url-overlay-bar input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 16px;
+    color: var(--text);
+  }
+
+  .url-cancel {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-size: 14px;
+    font-weight: 600;
+    padding: 4px 6px;
+    flex-shrink: 0;
+  }
+
+  .url-quick-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .url-quick-row {
+    width: 100%;
+    padding: 11px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+  }
+
   .sheet-backdrop {
     position: fixed;
     inset: 0;
     border: none;
-    background: rgba(6, 14, 38, 0.36);
+    background: rgba(6, 14, 38, 0.45);
     z-index: 60;
   }
 
@@ -675,7 +984,7 @@
     left: 12px;
     right: 12px;
     bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-    max-height: 72vh;
+    max-height: 74vh;
     padding: 10px 14px 16px;
     border-radius: 22px;
     border: 1px solid var(--border-strong);
@@ -686,6 +995,7 @@
     flex-direction: column;
     gap: 12px;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
   .sheet-handle {
@@ -761,6 +1071,11 @@
     flex-shrink: 0;
   }
 
+  .sheet-tab-ico.private {
+    background: var(--private-soft);
+    color: var(--private);
+  }
+
   .sheet-tab-text {
     min-width: 0;
     display: flex;
@@ -783,17 +1098,22 @@
   }
 
   .sheet-tab-close {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     border: none;
     border-radius: 8px;
     background: transparent;
     color: var(--text-muted);
-    font-size: 18px;
+    font-size: 19px;
+  }
+
+  .sheet-tab-actions {
+    display: flex;
+    gap: 8px;
   }
 
   .sheet-new-tab {
-    width: 100%;
+    flex: 1;
     height: 44px;
     border-radius: 14px;
     border: 1px solid var(--border);
@@ -801,6 +1121,11 @@
     color: var(--text);
     font-size: 14px;
     font-weight: 600;
+  }
+
+  .sheet-new-tab.private-btn {
+    border-color: var(--private);
+    color: var(--private);
   }
 
   .menu-list {
@@ -811,20 +1136,16 @@
 
   .menu-item {
     width: 100%;
-    padding: 11px 10px;
+    padding: 12px 10px;
     border: none;
     border-radius: 12px;
     background: transparent;
     color: var(--text);
-    font-size: 14.5px;
+    font-size: 15px;
     display: flex;
     align-items: center;
     gap: 12px;
     text-align: left;
-  }
-
-  .menu-item:hover {
-    background: var(--surface);
   }
 
   .menu-divider {
@@ -839,7 +1160,7 @@
     border-radius: 12px;
     background: transparent;
     color: var(--text);
-    font-size: 14.5px;
+    font-size: 15px;
     display: flex;
     align-items: center;
     justify-content: space-between;

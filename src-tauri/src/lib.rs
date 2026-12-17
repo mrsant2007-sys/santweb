@@ -44,6 +44,119 @@ const MAX_LIVE_WEBVIEWS: usize = 2;
 const MAX_PENDING_ACTIONS: usize = 5;
 const MAX_CLOSED_TABS: usize = 20;
 
+#[cfg(target_os = "ios")]
+mod ios_bridge {
+    use std::ffi::{c_char, CString};
+
+    const TOP_INSET: f64 = 54.0;
+    const BOTTOM_INSET: f64 = 76.0;
+
+    extern "C" {
+        fn santweb_ios_navigate(
+            tab_id: *const c_char,
+            url_str: *const c_char,
+            is_private: bool,
+            top_inset: f64,
+            bottom_inset: f64,
+        );
+        fn santweb_ios_show_or_navigate(
+            tab_id: *const c_char,
+            url_str: *const c_char,
+            is_private: bool,
+            top_inset: f64,
+            bottom_inset: f64,
+        );
+        fn santweb_ios_hide_all();
+        fn santweb_ios_set_overlay_open(open: bool);
+        fn santweb_ios_close_tab(tab_id: *const c_char);
+        fn santweb_ios_go_back(tab_id: *const c_char);
+        fn santweb_ios_go_forward(tab_id: *const c_char);
+        fn santweb_ios_reload(tab_id: *const c_char);
+        fn santweb_ios_stop(tab_id: *const c_char);
+        fn santweb_ios_clear_data();
+    }
+
+    pub fn navigate(tab_id: &str, url: &str, is_private: bool) {
+        if let (Ok(tid), Ok(u)) = (CString::new(tab_id), CString::new(url)) {
+            unsafe {
+                santweb_ios_navigate(tid.as_ptr(), u.as_ptr(), is_private, TOP_INSET, BOTTOM_INSET);
+            }
+        }
+    }
+
+    pub fn show_or_navigate(tab_id: &str, url: &str, is_private: bool) {
+        if let (Ok(tid), Ok(u)) = (CString::new(tab_id), CString::new(url)) {
+            unsafe {
+                santweb_ios_show_or_navigate(
+                    tid.as_ptr(),
+                    u.as_ptr(),
+                    is_private,
+                    TOP_INSET,
+                    BOTTOM_INSET,
+                );
+            }
+        }
+    }
+
+    pub fn hide_all() {
+        unsafe {
+            santweb_ios_hide_all();
+        }
+    }
+
+    pub fn set_overlay_open(open: bool) {
+        unsafe {
+            santweb_ios_set_overlay_open(open);
+        }
+    }
+
+    pub fn close_tab(tab_id: &str) {
+        if let Ok(tid) = CString::new(tab_id) {
+            unsafe {
+                santweb_ios_close_tab(tid.as_ptr());
+            }
+        }
+    }
+
+    pub fn go_back(tab_id: &str) {
+        if let Ok(tid) = CString::new(tab_id) {
+            unsafe {
+                santweb_ios_go_back(tid.as_ptr());
+            }
+        }
+    }
+
+    pub fn go_forward(tab_id: &str) {
+        if let Ok(tid) = CString::new(tab_id) {
+            unsafe {
+                santweb_ios_go_forward(tid.as_ptr());
+            }
+        }
+    }
+
+    pub fn reload(tab_id: &str) {
+        if let Ok(tid) = CString::new(tab_id) {
+            unsafe {
+                santweb_ios_reload(tid.as_ptr());
+            }
+        }
+    }
+
+    pub fn stop(tab_id: &str) {
+        if let Ok(tid) = CString::new(tab_id) {
+            unsafe {
+                santweb_ios_stop(tid.as_ptr());
+            }
+        }
+    }
+
+    pub fn clear_data() {
+        unsafe {
+            santweb_ios_clear_data();
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct TabMeta {
     id: String,
@@ -92,6 +205,14 @@ struct BrowserSnapshot {
     pending_actions: Vec<ProposedAction>,
 }
 
+#[derive(Clone, Serialize)]
+struct NewsItem {
+    title: String,
+    url: String,
+    source: String,
+    published: String,
+}
+
 struct BrowserState {
     tabs: Vec<TabMeta>,
     active_tab_id: String,
@@ -111,6 +232,7 @@ struct BrowserState {
     ai: AiSettings,
     ai_has_api_key: bool,
     pending_actions: Vec<ProposedAction>,
+    news_cache: Option<(u64, Vec<NewsItem>)>,
 }
 
 impl BrowserState {
@@ -749,7 +871,16 @@ async fn create_tab(
         apply_layout(&app, &window);
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
+    {
+        if let Some(u) = target_url {
+            ios_bridge::navigate(&tab_id, u.as_str(), private_mode);
+        } else {
+            ios_bridge::hide_all();
+        }
+    }
+
+    #[cfg(target_os = "android")]
     {
         let _ = (&tab_id, &target_url, private_mode);
     }
@@ -769,7 +900,7 @@ async fn switch_tab(
 ) -> Result<BrowserSnapshot, String> {
     ensure_chrome(&webview)?;
 
-    {
+    let switch_meta = {
         let state = app.state::<Mutex<BrowserState>>();
         let mut guard = state.lock().unwrap();
         let ws_id = guard
@@ -783,15 +914,39 @@ async fn switch_tab(
         let now = now_unix_ms();
         if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.last_active_at = now;
+            let was_hibernated = tab.is_hibernated;
+            #[cfg(target_os = "ios")]
+            {
+                tab.is_hibernated = false;
+            }
+            (tab.url.clone(), tab.is_private, was_hibernated)
+        } else {
+            (START_PAGE_URL.to_string(), false, false)
         }
-    }
+    };
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        let _ = switch_meta;
         wake_tab_if_needed(&app, &tab_id)?;
         if let Some(window) = app.get_window("main") {
             apply_layout(&app, &window);
         }
+    }
+
+    #[cfg(target_os = "ios")]
+    {
+        let (url_str, is_private, _was_hibernated) = switch_meta;
+        if url_str == START_PAGE_URL {
+            ios_bridge::hide_all();
+        } else {
+            ios_bridge::show_or_navigate(&tab_id, &url_str, is_private);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = switch_meta;
     }
 
     emit_state(&app);
@@ -1061,7 +1216,15 @@ async fn reopen_closed_tab(
             apply_layout(&app, &window);
         }
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
+    {
+        if let Some(u) = parsed {
+            ios_bridge::navigate(&tab_id, u.as_str(), false);
+        } else {
+            ios_bridge::hide_all();
+        }
+    }
+    #[cfg(target_os = "android")]
     {
         let _ = (&tab_id, &parsed);
     }
@@ -1272,6 +1435,11 @@ async fn close_tab(
         let _ = wv.close();
     }
 
+    #[cfg(target_os = "ios")]
+    {
+        ios_bridge::close_tab(&tab_id);
+    }
+
     let next_active_id = {
         let state = app.state::<Mutex<BrowserState>>();
         let mut guard = state.lock().unwrap();
@@ -1334,7 +1502,27 @@ async fn close_tab(
             apply_layout(&app, &window);
         }
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
+    {
+        let next_meta = {
+            let state = app.state::<Mutex<BrowserState>>();
+            let guard = state.lock().unwrap();
+            guard
+                .tabs
+                .iter()
+                .find(|t| t.id == next_active_id)
+                .map(|t| (t.url.clone(), t.is_private))
+        };
+        match next_meta {
+            Some((url_str, is_private)) if url_str != START_PAGE_URL => {
+                ios_bridge::show_or_navigate(&next_active_id, &url_str, is_private);
+            }
+            _ => {
+                ios_bridge::hide_all();
+            }
+        }
+    }
+    #[cfg(target_os = "android")]
     {
         let _ = next_active_id;
     }
@@ -1405,7 +1593,12 @@ async fn navigate_to(
         apply_layout(&app, &window);
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
+    {
+        ios_bridge::navigate(&active_id, target_url.as_str(), active_is_private);
+    }
+
+    #[cfg(target_os = "android")]
     {
         let _ = (&active_id, active_is_private);
     }
@@ -1417,15 +1610,71 @@ async fn navigate_to(
 }
 
 #[tauri::command]
-fn go_back(app: AppHandle, webview: Webview) -> Result<(), String> {
+fn go_home(app: AppHandle, webview: Webview) -> Result<BrowserSnapshot, String> {
     ensure_chrome(&webview)?;
+    let (active_id, snapshot) = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let mut guard = state.lock().unwrap();
+        let id = guard.active_tab_id.clone();
+        if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == id) {
+            tab.url = START_PAGE_URL.to_string();
+            tab.title = START_PAGE_TITLE.to_string();
+            tab.is_loading = false;
+            tab.is_secure = true;
+            tab.is_hibernated = false;
+            tab.last_active_at = now_unix_ms();
+        }
+        save_session(&app, &guard.session_data());
+        (id, guard.snapshot())
+    };
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let active_id = {
-            let state = app.state::<Mutex<BrowserState>>();
-            let id = state.lock().unwrap().active_tab_id.clone();
-            id
-        };
+        if let Some(wv) = app.get_webview(&active_id) {
+            let _ = wv.close();
+        }
+        if let Some(window) = app.get_window("main") {
+            apply_layout(&app, &window);
+        }
+    }
+    #[cfg(target_os = "ios")]
+    {
+        ios_bridge::close_tab(&active_id);
+        ios_bridge::hide_all();
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = active_id;
+    }
+
+    emit_state(&app);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn set_mobile_overlay_open(webview: Webview, open: bool) -> Result<(), String> {
+    ensure_chrome(&webview)?;
+    #[cfg(target_os = "ios")]
+    {
+        ios_bridge::set_overlay_open(open);
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = open;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn go_back(app: AppHandle, webview: Webview) -> Result<(), String> {
+    ensure_chrome(&webview)?;
+    let active_id = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let id = state.lock().unwrap().active_tab_id.clone();
+        id
+    };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
         if let Some(content) = app.get_webview(&active_id) {
             content
                 .eval("window.history.back()")
@@ -1433,9 +1682,14 @@ fn go_back(app: AppHandle, webview: Webview) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     {
-        let _ = app;
+        ios_bridge::go_back(&active_id);
+        Ok(())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = active_id;
         Ok(())
     }
 }
@@ -1443,13 +1697,13 @@ fn go_back(app: AppHandle, webview: Webview) -> Result<(), String> {
 #[tauri::command]
 fn go_forward(app: AppHandle, webview: Webview) -> Result<(), String> {
     ensure_chrome(&webview)?;
+    let active_id = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let id = state.lock().unwrap().active_tab_id.clone();
+        id
+    };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let active_id = {
-            let state = app.state::<Mutex<BrowserState>>();
-            let id = state.lock().unwrap().active_tab_id.clone();
-            id
-        };
         if let Some(content) = app.get_webview(&active_id) {
             content
                 .eval("window.history.forward()")
@@ -1457,9 +1711,14 @@ fn go_forward(app: AppHandle, webview: Webview) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     {
-        let _ = app;
+        ios_bridge::go_forward(&active_id);
+        Ok(())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = active_id;
         Ok(())
     }
 }
@@ -1467,13 +1726,13 @@ fn go_forward(app: AppHandle, webview: Webview) -> Result<(), String> {
 #[tauri::command]
 fn reload_page(app: AppHandle, webview: Webview) -> Result<(), String> {
     ensure_chrome(&webview)?;
+    let active_id = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let id = state.lock().unwrap().active_tab_id.clone();
+        id
+    };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let active_id = {
-            let state = app.state::<Mutex<BrowserState>>();
-            let id = state.lock().unwrap().active_tab_id.clone();
-            id
-        };
         if let Some(content) = app.get_webview(&active_id) {
             if content.eval("window.location.reload()").is_err() {
                 let current_url = content
@@ -1486,9 +1745,14 @@ fn reload_page(app: AppHandle, webview: Webview) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     {
-        let _ = app;
+        ios_bridge::reload(&active_id);
+        Ok(())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = active_id;
         Ok(())
     }
 }
@@ -1509,6 +1773,10 @@ fn stop_loading(app: AppHandle, webview: Webview) -> Result<(), String> {
     if let Some(content) = app.get_webview(&active_id) {
         let _ = content.eval("window.stop()");
     }
+    #[cfg(target_os = "ios")]
+    {
+        ios_bridge::stop(&active_id);
+    }
     let _ = active_id;
     emit_state(&app);
     Ok(())
@@ -1524,6 +1792,10 @@ fn set_panel_open(app: AppHandle, webview: Webview, open: bool) -> Result<(), St
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(window) = app.get_window("main") {
         apply_layout(&app, &window);
+    }
+    #[cfg(target_os = "ios")]
+    {
+        ios_bridge::set_overlay_open(open);
     }
     Ok(())
 }
@@ -1771,6 +2043,8 @@ async fn clear_browsing_data(app: AppHandle, webview: Webview) -> Result<String,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = app;
+        #[cfg(target_os = "ios")]
+        ios_bridge::clear_data();
         webview
             .clear_all_browsing_data()
             .map_err(|e| format!("Gagal menghapus data jelajah: {}", e))?;
@@ -2085,6 +2359,145 @@ fn window_close(app: AppHandle, webview: Webview) -> Result<(), String> {
     Ok(())
 }
 
+fn decode_xml_entities(raw: &str) -> String {
+    let stripped = raw
+        .trim()
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+        .unwrap_or(raw.trim());
+    stripped
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .trim()
+        .to_string()
+}
+
+fn extract_xml_tag(block: &str, tag: &str) -> Option<String> {
+    let open_prefix = format!("<{}", tag);
+    let start_idx = block.find(&open_prefix)?;
+    let after_open = &block[start_idx + open_prefix.len()..];
+    let gt_offset = after_open.find('>')?;
+    let content_start = &after_open[gt_offset + 1..];
+    let close_tag = format!("</{}>", tag);
+    let end_idx = content_start.find(&close_tag)?;
+    Some(decode_xml_entities(&content_start[..end_idx]))
+}
+
+fn format_pub_date_wib(raw: &str) -> String {
+    for token in raw.split_whitespace() {
+        let parts: Vec<&str> = token.split(':').collect();
+        if parts.len() == 3 {
+            if let (Ok(h), Ok(m)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
+                if h < 24 && m < 60 {
+                    let wib_h = (h + 7) % 24;
+                    return format!("{:02}:{:02} WIB", wib_h, m);
+                }
+            }
+        }
+    }
+    "Hari ini".to_string()
+}
+
+fn parse_rss_news(xml: &str, limit: usize) -> Vec<NewsItem> {
+    let mut out = Vec::new();
+    for chunk in xml.split("<item>").skip(1) {
+        let block = chunk.split("</item>").next().unwrap_or(chunk);
+        let Some(raw_title) = extract_xml_tag(block, "title") else {
+            continue;
+        };
+        let Some(url) = extract_xml_tag(block, "link") else {
+            continue;
+        };
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            continue;
+        }
+        let source = extract_xml_tag(block, "source").unwrap_or_else(|| "Berita".to_string());
+        let suffix = format!(" - {}", source);
+        let title = raw_title
+            .strip_suffix(&suffix)
+            .unwrap_or(&raw_title)
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let published = extract_xml_tag(block, "pubDate")
+            .map(|d| format_pub_date_wib(&d))
+            .unwrap_or_else(|| "Hari ini".to_string());
+        out.push(NewsItem {
+            title,
+            url,
+            source,
+            published,
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+#[tauri::command]
+async fn get_daily_news(
+    app: AppHandle,
+    webview: Webview,
+    force: Option<bool>,
+) -> Result<Vec<NewsItem>, String> {
+    ensure_chrome(&webview)?;
+    const NEWS_CACHE_TTL_MS: u64 = 15 * 60 * 1000;
+    let now = now_unix_ms();
+
+    if !force.unwrap_or(false) {
+        let state = app.state::<Mutex<BrowserState>>();
+        let guard = state.lock().unwrap();
+        if let Some((cached_at, items)) = &guard.news_cache {
+            if now.saturating_sub(*cached_at) < NEWS_CACHE_TTL_MS && !items.is_empty() {
+                return Ok(items.clone());
+            }
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15")
+        .build()
+        .map_err(|e| format!("Gagal inisialisasi HTTP client: {}", e))?;
+
+    let resp = client
+        .get("https://news.google.com/rss?hl=id&gl=ID&ceid=ID:id")
+        .send()
+        .await
+        .map_err(|e| format!("Gagal memuat berita harian: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Server berita mengembalikan status {}", resp.status()));
+    }
+
+    let xml = resp
+        .text()
+        .await
+        .map_err(|e| format!("Gagal membaca feed berita: {}", e))?;
+
+    let items = parse_rss_news(&xml, 6);
+    if items.is_empty() {
+        return Err("Belum ada berita terbaru yang ditemukan.".to_string());
+    }
+
+    {
+        let state = app.state::<Mutex<BrowserState>>();
+        let mut guard = state.lock().unwrap();
+        guard.news_cache = Some((now_unix_ms(), items.clone()));
+    }
+
+    Ok(items)
+}
+
 #[tauri::command]
 fn window_start_dragging(app: AppHandle, webview: Webview) -> Result<(), String> {
     ensure_chrome(&webview)?;
@@ -2108,6 +2521,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_platform,
             get_browser_state,
+            get_daily_news,
             create_tab,
             switch_tab,
             reorder_tabs,
@@ -2121,6 +2535,8 @@ pub fn run() {
             delete_workspace,
             close_tab,
             navigate_to,
+            go_home,
+            set_mobile_overlay_open,
             go_back,
             go_forward,
             reload_page,
@@ -2255,6 +2671,7 @@ pub fn run() {
                 ai_has_api_key: ai::has_api_key(app.handle(), &settings.ai.provider),
                 ai: settings.ai,
                 pending_actions: Vec::new(),
+                news_cache: None,
             };
             app.manage(Mutex::new(initial_state));
 

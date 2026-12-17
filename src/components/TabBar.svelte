@@ -103,7 +103,7 @@
 <svelte:window onclick={closeContextMenu} />
 
 <div class="tabbar" class:mac={isMac} class:win={isWindows} data-tauri-drag-region>
-  {#if !isWindows}
+  {#if !isWindows && !isMac}
     <button
       type="button"
       class="brand-btn"
@@ -154,6 +154,11 @@
           <span class="sleep-tag" title="Tab dihibernasi (0 MB RAM)">zZ</span>
         {:else if tab.is_private}
           <span class="priv-dot" title="Tab Privat"></span>
+        {:else if isMac}
+          <svg class="tab-globe" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M3.6 9h16.8M3.6 15h16.8M12 3a13 13 0 0 0 0 18M12 3a13 13 0 0 1 0 18" />
+          </svg>
         {:else if isWindows}
           <svg class="tab-planet" viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
             <circle cx="12" cy="12" r="5.6" fill="currentColor" />
@@ -333,7 +338,10 @@
   }
 
   .tabbar.mac {
-    padding-left: 78px;
+    height: 38px;
+    padding: 4px 12px 0 78px;
+    align-items: flex-end;
+    gap: 6px;
   }
 
   .tabbar.win {
@@ -372,6 +380,11 @@
     scrollbar-width: none;
   }
 
+  .tabbar.mac .tabs-scroll {
+    align-items: flex-end;
+    gap: 4px;
+  }
+
   .tabs-scroll::-webkit-scrollbar {
     display: none;
   }
@@ -398,6 +411,34 @@
     gap: 8px;
     cursor: pointer;
     transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+
+  .tabbar.mac .tab-pill {
+    height: 32px;
+    min-width: 162px;
+    max-width: 224px;
+    padding: 0 10px 0 12px;
+    border-radius: 11px 11px 0 0;
+    border-bottom: none;
+  }
+
+  .tabbar.mac .tab-pill.active {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.28);
+    border-bottom: none;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  .tabbar.mac .tabbar-actions {
+    padding-bottom: 3px;
+  }
+
+  .tab-globe {
+    flex-shrink: 0;
+    color: var(--text);
+    opacity: 0.9;
   }
 
   .tabbar.win .tab-pill {

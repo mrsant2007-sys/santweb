@@ -239,6 +239,7 @@
   });
 
   $effect(() => {
+    if (isMobile) return;
     const height =
       addressFocused && omniboxItems.length > 0
         ? Math.min(omniboxItems.length * 44 + 24, 380)
@@ -282,6 +283,16 @@
       applySnapshot(next);
     } catch (err) {
       showToast(String(err));
+    }
+  }
+
+  async function goHome() {
+    try {
+      const next = await invoke<BrowserSnapshot>("go_home");
+      applySnapshot(next);
+    } catch {
+      // Fallback if running against an older native binary
+      await createTab(false);
     }
   }
 
@@ -790,18 +801,27 @@
       tabs={workspaceTabs}
       {activeTab}
       {isStartPage}
+      {isBookmarked}
       onNavigate={navigate}
       onCreateTab={createTab}
       onSwitchTab={switchTab}
       onCloseTab={closeTab}
-      onGoHome={() => createTab(false)}
+      onGoHome={goHome}
       onBack={() => invoke("go_back").catch(() => {})}
       onForward={() => invoke("go_forward").catch(() => {})}
+      onReload={() => invoke("reload_page").catch(() => {})}
+      onToggleBookmark={toggleBookmark}
       onOpenPanel={(p) => syncPanel(p)}
       onSetTheme={setTheme}
+      onOverlayChange={(open) => invoke("set_mobile_overlay_open", { open }).catch(() => {})}
     />
   {:else}
-  <header class="chrome-top" class:web-mode={!isStartPage} class:win-mode={isWindows}>
+  <header
+    class="chrome-top"
+    class:web-mode={!isStartPage}
+    class:win-mode={isWindows}
+    class:mac-mode={isMac}
+  >
     <TabBar
       tabs={workspaceTabs}
       activeTabId={snapshot.active_tab_id}
@@ -824,8 +844,8 @@
       onStartDrag={() => invoke("window_start_dragging").catch(() => {})}
     />
 
-    {#if isWindows || !isStartPage}
-      <div class="toolbar" class:win-floating={isWindows}>
+    {#if isWindows || isMac || !isStartPage}
+      <div class="toolbar" class:win-floating={isWindows} class:mac-glass={isMac && isStartPage}>
         <div class="nav-group">
           <button
             type="button"
@@ -834,7 +854,14 @@
             title={isWindows ? "Kembali (Alt+←)" : "Kembali (⌘[)"}
             aria-label="Kembali"
           >
-            ←
+            {#if isMac}
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 12H5" />
+                <path d="m11 6-6 6 6 6" />
+              </svg>
+            {:else}
+              ←
+            {/if}
           </button>
           <button
             type="button"
@@ -843,7 +870,14 @@
             title={isWindows ? "Maju (Alt+→)" : "Maju (⌘])"}
             aria-label="Maju"
           >
-            →
+            {#if isMac}
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14" />
+                <path d="m13 6 6 6-6 6" />
+              </svg>
+            {:else}
+              →
+            {/if}
           </button>
           <button
             type="button"
@@ -853,7 +887,14 @@
             title={activeTab?.is_loading ? "Hentikan" : isWindows ? "Muat Ulang (F5)" : "Muat Ulang (⌘R)"}
             aria-label="Muat Ulang"
           >
-            {activeTab?.is_loading ? "×" : "↻"}
+            {#if isMac && !activeTab?.is_loading}
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 12a8 8 0 1 1-2.34-5.66" />
+                <path d="M20 4v5h-5" />
+              </svg>
+            {:else}
+              {activeTab?.is_loading ? "×" : "↻"}
+            {/if}
           </button>
         </div>
 
@@ -861,7 +902,12 @@
           <span class="win-divider" aria-hidden="true"></span>
         {/if}
 
-        <div class="address-pill" class:focused={addressFocused} class:private={activeTab?.is_private}>
+        <div
+          class="address-pill"
+          class:mac-pill={isMac && isStartPage}
+          class:focused={addressFocused}
+          class:private={activeTab?.is_private}
+        >
           {#if isStartPage}
             <svg class="addr-search-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
               <circle cx="11" cy="11" r="7.2" />
@@ -881,7 +927,7 @@
             bind:this={addressEl}
             bind:value={addressInput}
             type="text"
-            placeholder="Search or type a URL..."
+            placeholder={isMac ? "Search or enter address..." : "Search or type a URL..."}
             autocomplete="off"
             spellcheck="false"
             onfocus={() => {
@@ -900,16 +946,18 @@
             onkeydown={handleAddressKeyDown}
           />
 
-          <button
-            type="button"
-            class="inner-btn"
-            class:starred={isBookmarked}
-            onclick={toggleBookmark}
-            title={isBookmarked ? "Hapus dari Bookmark" : "Tambahkan ke Bookmark"}
-            aria-label="Bookmark"
-          >
-            {isBookmarked ? "★" : "☆"}
-          </button>
+          {#if !isStartPage}
+            <button
+              type="button"
+              class="inner-btn"
+              class:starred={isBookmarked}
+              onclick={toggleBookmark}
+              title={isBookmarked ? "Hapus dari Bookmark" : "Tambahkan ke Bookmark"}
+              aria-label="Bookmark"
+            >
+              {isBookmarked ? "★" : "☆"}
+            </button>
+          {/if}
         </div>
 
         {#if isWindows}
@@ -917,58 +965,127 @@
         {/if}
 
         <div class="action-group">
-          {#if !isStartPage}
-            <button
-              type="button"
-              class="pill-btn"
-              class:active={activePanel === "privacy"}
-              class:paused={isSiteShieldPaused}
-              onclick={() => togglePanel("privacy")}
-              title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield & RAM Saver"}
-            >
-              <span class="shield-dot"></span>
-              <span>{snapshot.total_blocked}</span>
-            </button>
+          {#if isMac}
+            {#if !isStartPage}
+              <button
+                type="button"
+                class="pill-btn"
+                class:active={activePanel === "privacy"}
+                class:paused={isSiteShieldPaused}
+                onclick={() => togglePanel("privacy")}
+                title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield & RAM Saver"}
+              >
+                <span class="shield-dot"></span>
+                <span>{snapshot.total_blocked}</span>
+              </button>
 
-            <button
-              type="button"
-              class="pill-btn ai-pill"
-              class:active={activePanel === "ai"}
-              onclick={() => togglePanel("ai")}
-              title="SantWeb AI"
-            >
-              ✦ AI
-            </button>
-          {:else if isWindows}
+              <button
+                type="button"
+                class="pill-btn ai-pill"
+                class:active={activePanel === "ai"}
+                onclick={() => togglePanel("ai")}
+                title="SantWeb AI"
+              >
+                ✦ AI
+              </button>
+            {/if}
+
             <button
               type="button"
               class="tool-btn"
-              onclick={() => togglePanel("workspaces")}
-              title="Workspaces & Profil"
-              aria-label="Workspaces"
+              class:active-ico={activePanel === "bookmarks"}
+              onclick={() => (isStartPage ? togglePanel("bookmarks") : toggleBookmark())}
+              title={isStartPage ? "Bookmark" : isBookmarked ? "Hapus Bookmark" : "Simpan ke Bookmark"}
+              aria-label="Bagikan atau Bookmark"
             >
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                <circle cx="12" cy="8.5" r="3.5" />
-                <path d="M5.5 19a6.5 6.5 0 0 1 13 0" />
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v12" />
+                <path d="m8 7 4-4 4 4" />
+                <path d="M5 11v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8" />
               </svg>
             </button>
-          {/if}
 
-          <button
-            type="button"
-            class="tool-btn"
-            onclick={() => togglePanel("settings")}
-            title="Pengaturan, Tema & RAM"
-            aria-label="Pengaturan"
-          >
-            •••
-          </button>
+            <button
+              type="button"
+              class="tool-btn"
+              class:active-ico={activePanel === "workspaces"}
+              onclick={() => togglePanel("workspaces")}
+              title="Workspaces & Tab Overview"
+              aria-label="Workspaces"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="10" height="10" rx="2" />
+                <path d="M10 14v4a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-4" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              class="tool-btn profile-btn"
+              class:active-ico={activePanel === "ai"}
+              onclick={() => togglePanel("ai")}
+              title="SantWeb AI & Profil"
+              aria-label="Profil & AI"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+                <circle cx="12" cy="8.4" r="3.6" />
+                <path d="M5.4 19.6a6.8 6.8 0 0 1 13.2 0Z" />
+              </svg>
+            </button>
+          {:else}
+            {#if !isStartPage}
+              <button
+                type="button"
+                class="pill-btn"
+                class:active={activePanel === "privacy"}
+                class:paused={isSiteShieldPaused}
+                onclick={() => togglePanel("privacy")}
+                title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield & RAM Saver"}
+              >
+                <span class="shield-dot"></span>
+                <span>{snapshot.total_blocked}</span>
+              </button>
+
+              <button
+                type="button"
+                class="pill-btn ai-pill"
+                class:active={activePanel === "ai"}
+                onclick={() => togglePanel("ai")}
+                title="SantWeb AI"
+              >
+                ✦ AI
+              </button>
+            {:else if isWindows}
+              <button
+                type="button"
+                class="tool-btn"
+                onclick={() => togglePanel("workspaces")}
+                title="Workspaces & Profil"
+                aria-label="Workspaces"
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                  <circle cx="12" cy="8.5" r="3.5" />
+                  <path d="M5.5 19a6.5 6.5 0 0 1 13 0" />
+                </svg>
+              </button>
+            {/if}
+
+            <button
+              type="button"
+              class="tool-btn"
+              onclick={() => togglePanel("settings")}
+              title="Pengaturan, Tema & RAM"
+              aria-label="Pengaturan"
+            >
+              •••
+            </button>
+          {/if}
         </div>
       </div>
     {/if}
   </header>
 
-  {#if isWindows || !isStartPage}
+  {#if isWindows || isMac || !isStartPage}
     <Omnibox
       items={omniboxItems}
       selectedIndex={omniboxIndex}
@@ -979,14 +1096,18 @@
 
   <main
     class="viewport"
-    class:start-mode={isStartPage && !isWindows}
+    class:start-mode={isStartPage && !isWindows && !isMac}
     class:win-mode={isWindows}
     class:panel-open={activePanel !== "none"}
   >
     {#if isStartPage}
       <StartPage
+        {isMac}
         {isWindows}
         theme={snapshot.theme}
+        searchEngineName={activeEngineMeta.name}
+        history={snapshot.history}
+        bookmarks={snapshot.bookmarks}
         totalBlocked={snapshot.total_blocked}
         {liveTabsCount}
         {hibernatedTabsCount}
@@ -1002,7 +1123,8 @@
 
   <SidebarPanel
     panel={activePanel}
-    compactTop={isStartPage && !isWindows}
+    compactTop={isStartPage && !isWindows && !isMac}
+    {isMobile}
     {snapshot}
     {activeTab}
     {chatMessages}
@@ -1115,12 +1237,34 @@
     border-bottom: 1px solid var(--border);
   }
 
+  .chrome-top.mac-mode {
+    height: var(--chrome-height);
+    background: transparent;
+    border-bottom: none;
+  }
+
+  .chrome-top.mac-mode.web-mode {
+    background: var(--chrome-web-bg);
+    border-bottom: 1px solid var(--border);
+  }
+
   .toolbar {
     height: var(--toolbar-height);
     padding: 0 10px;
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .toolbar.mac-glass {
+    height: var(--toolbar-height);
+    padding: 0 16px;
+    gap: 12px;
+    background: rgba(255, 255, 255, 0.15);
+    backdrop-filter: blur(20px) saturate(145%);
+    -webkit-backdrop-filter: blur(20px) saturate(145%);
+    border-top: 1px solid rgba(255, 255, 255, 0.24);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   }
 
   .toolbar.win-floating {
@@ -1145,12 +1289,21 @@
     flex-shrink: 0;
   }
 
+  .toolbar.mac-glass .addr-search-ico {
+    color: rgba(255, 255, 255, 0.88);
+  }
+
   .nav-group,
   .action-group {
     display: flex;
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
+  }
+
+  .toolbar.mac-glass .nav-group,
+  .toolbar.mac-glass .action-group {
+    gap: 8px;
   }
 
   .tool-btn {
@@ -1164,12 +1317,39 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
   }
 
   .tool-btn:hover {
     background: var(--surface);
     color: var(--text);
     border-color: var(--border);
+  }
+
+  .toolbar.mac-glass .tool-btn {
+    color: rgba(255, 255, 255, 0.88);
+  }
+
+  .toolbar.mac-glass .tool-btn:hover,
+  .tool-btn.active-ico {
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.25);
+  }
+
+  .tool-btn.profile-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.72);
+    color: #3690cc;
+    border: 1px solid rgba(255, 255, 255, 0.8);
+    box-shadow: 0 2px 8px rgba(8, 28, 60, 0.16);
+  }
+
+  .tool-btn.profile-btn:hover {
+    background: rgba(255, 255, 255, 0.92);
+    color: #1f74b4;
   }
 
   .address-pill {
@@ -1184,6 +1364,28 @@
     align-items: center;
     gap: 8px;
     transition: border-color 0.14s ease, background 0.14s ease;
+  }
+
+  .address-pill.mac-pill {
+    height: 30px;
+    padding: 0 13px;
+    border-color: rgba(255, 255, 255, 0.34);
+    background: rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  }
+
+  .address-pill.mac-pill input {
+    color: #ffffff;
+    font-weight: 500;
+  }
+
+  .address-pill.mac-pill input::placeholder {
+    color: rgba(255, 255, 255, 0.82);
+  }
+
+  .address-pill.mac-pill.focused {
+    border-color: rgba(255, 255, 255, 0.75);
+    background: rgba(255, 255, 255, 0.24);
   }
 
   .address-pill.focused {

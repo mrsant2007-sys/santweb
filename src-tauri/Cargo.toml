@@ -1,6 +1,6 @@
 [package]
 name = "santweb"
-version = "0.1.0"
+version = "0.1.1"
 description = "SantWeb — Lightweight, privacy-first cross-platform browser for macOS, Windows, Linux, iOS, and Android"
 authors = ["SantWeb Team"]
 edition = "2021"
@@ -11,6 +11,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
 tauri = { version = "2", features = ["unstable"] }
