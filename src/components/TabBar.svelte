@@ -48,8 +48,33 @@
   let dragOverTabId = $state<string | null>(null);
   let contextMenuTab = $state<TabMeta | null>(null);
   let contextMenuPos = $state({ x: 0, y: 0 });
+  let failedFavicons = $state<Record<string, boolean>>({});
 
   const modKey = $derived(isMac ? "⌘" : "Ctrl+");
+
+  function extractHost(rawUrl: string): string | null {
+    if (!rawUrl || rawUrl === START_PAGE_URL) return null;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+      return parsed.hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+
+  function tabFaviconUrl(rawUrl: string): string | null {
+    const host = extractHost(rawUrl);
+    if (!host || failedFavicons[host]) return null;
+    return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(host)}`;
+  }
+
+  function markFaviconFailed(rawUrl: string) {
+    const host = extractHost(rawUrl);
+    if (host && !failedFavicons[host]) {
+      failedFavicons = { ...failedFavicons, [host]: true };
+    }
+  }
 
   function handleDragStart(e: DragEvent, tabId: string) {
     draggingTabId = tabId;
@@ -120,6 +145,7 @@
 
   <div class="tabs-scroll" role="tablist" aria-label="Tab Browser">
     {#each tabs as tab (tab.id)}
+      {@const favicon = tabFaviconUrl(tab.url)}
       <div
         class="tab-pill"
         class:active={tab.id === activeTabId}
@@ -154,6 +180,17 @@
           <span class="sleep-tag" title="Tab dihibernasi (0 MB RAM)">zZ</span>
         {:else if tab.is_private}
           <span class="priv-dot" title="Tab Privat"></span>
+        {:else if favicon}
+          <img
+            class="tab-favicon"
+            src={favicon}
+            alt=""
+            width="14"
+            height="14"
+            loading="lazy"
+            referrerpolicy="no-referrer"
+            onerror={() => markFaviconFailed(tab.url)}
+          />
         {:else if isMac}
           <svg class="tab-globe" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9" />
@@ -439,6 +476,14 @@
     flex-shrink: 0;
     color: var(--text);
     opacity: 0.9;
+  }
+
+  .tab-favicon {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    object-fit: contain;
+    flex-shrink: 0;
   }
 
   .tabbar.win .tab-pill {

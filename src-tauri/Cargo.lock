@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "santweb"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "cc",
  "reqwest 0.12.28",

@@ -413,10 +413,125 @@ fn search_engine_query_url(engine: &str, encoded_query: &str) -> Url {
 }
 
 fn label_from_url(url: &Url) -> String {
-    if let Some(host) = url.host_str() {
-        host.trim_start_matches("www.").to_string()
+    let Some(raw_host) = url.host_str() else {
+        return "New Tab".to_string();
+    };
+    let host = raw_host.to_ascii_lowercase();
+    let trimmed = host.trim_start_matches("www.");
+
+    // Clean display names for popular websites (no raw .com / subdomains)
+    const BRAND_EXACT: &[(&str, &str)] = &[
+        ("music.youtube.com", "YouTube Music"),
+        ("mail.google.com", "Gmail"),
+        ("drive.google.com", "Google Drive"),
+        ("docs.google.com", "Google Docs"),
+        ("sheets.google.com", "Google Sheets"),
+        ("slides.google.com", "Google Slides"),
+        ("meet.google.com", "Google Meet"),
+        ("news.google.com", "Google News"),
+        ("calendar.google.com", "Google Calendar"),
+        ("maps.google.com", "Google Maps"),
+        ("translate.google.com", "Google Translate"),
+        ("gemini.google.com", "Gemini"),
+        ("web.whatsapp.com", "WhatsApp"),
+        ("web.telegram.org", "Telegram"),
+        ("open.spotify.com", "Spotify"),
+        ("chat.openai.com", "ChatGPT"),
+    ];
+    for (h, name) in BRAND_EXACT {
+        if trimmed == *h {
+            return (*name).to_string();
+        }
+    }
+
+    const BRAND_ROOT: &[(&str, &str)] = &[
+        ("youtube.com", "YouTube"),
+        ("youtu.be", "YouTube"),
+        ("discord.com", "Discord"),
+        ("discordapp.com", "Discord"),
+        ("github.com", "GitHub"),
+        ("google.com", "Google"),
+        ("chatgpt.com", "ChatGPT"),
+        ("openai.com", "OpenAI"),
+        ("claude.ai", "Claude"),
+        ("perplexity.ai", "Perplexity"),
+        ("duckduckgo.com", "DuckDuckGo"),
+        ("notion.so", "Notion"),
+        ("notion.site", "Notion"),
+        ("x.com", "X"),
+        ("twitter.com", "X"),
+        ("instagram.com", "Instagram"),
+        ("tiktok.com", "TikTok"),
+        ("facebook.com", "Facebook"),
+        ("whatsapp.com", "WhatsApp"),
+        ("telegram.org", "Telegram"),
+        ("spotify.com", "Spotify"),
+        ("reddit.com", "Reddit"),
+        ("linkedin.com", "LinkedIn"),
+        ("netflix.com", "Netflix"),
+        ("twitch.tv", "Twitch"),
+        ("figma.com", "Figma"),
+        ("vercel.com", "Vercel"),
+        ("canva.com", "Canva"),
+        ("zoom.us", "Zoom"),
+        ("slack.com", "Slack"),
+        ("linear.app", "Linear"),
+        ("wikipedia.org", "Wikipedia"),
+        ("stackoverflow.com", "Stack Overflow"),
+        ("apple.com", "Apple"),
+        ("microsoft.com", "Microsoft"),
+        ("kompas.com", "Kompas"),
+        ("cnnindonesia.com", "CNN Indonesia"),
+        ("detik.com", "Detik"),
+        ("tempo.co", "Tempo"),
+        ("tokopedia.com", "Tokopedia"),
+        ("shopee.co.id", "Shopee"),
+        ("jkt48.com", "JKT48"),
+    ];
+    for (root, name) in BRAND_ROOT {
+        if trimmed == *root || trimmed.ends_with(&format!(".{}", root)) {
+            return (*name).to_string();
+        }
+    }
+
+    // Generic fallback: strip common subdomains & TLD, then Title-Case
+    let mut parts: Vec<&str> = trimmed.split('.').collect();
+    while parts.len() > 2
+        && matches!(
+            parts[0],
+            "www" | "m" | "mobile" | "accounts" | "account" | "auth" | "login" | "app" | "web" | "id" | "en"
+        )
+    {
+        parts.remove(0);
+    }
+
+    let core = if parts.len() >= 3
+        && matches!(parts[parts.len() - 2], "co" | "ac" | "or" | "go" | "sch" | "com" | "net" | "org")
+    {
+        parts[parts.len() - 3]
+    } else if parts.len() >= 2 {
+        parts[parts.len() - 2]
     } else {
-        url.to_string()
+        parts[0]
+    };
+
+    let titled: String = core
+        .split(|c| c == '-' || c == '_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(" ");
+
+    if titled.is_empty() {
+        trimmed.to_string()
+    } else {
+        titled
     }
 }
 
@@ -671,16 +786,9 @@ fn spawn_tab_webview(
                     let _ = upgraded.set_scheme("https");
                     (true, Some(upgraded))
                 } else {
-                    if target_url.as_str() != "about:blank" {
-                        if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == nav_tab_id) {
-                            tab.url = target_url.to_string();
-                            tab.title = label_from_url(target_url);
-                            tab.is_loading = true;
-                            tab.is_secure = scheme == "https";
-                            tab.is_hibernated = false;
-                            tab.last_active_at = now_unix_ms();
-                        }
-                    }
+                    // Do not mutate tab URL/title or set is_loading here because on_navigation
+                    // also fires for hidden background iframes (e.g. accounts.youtube.com)
+                    // that never trigger top-level on_page_load(Finished).
                     (false, None)
                 }
             };
@@ -692,7 +800,9 @@ fn spawn_tab_webview(
                 return false;
             }
 
-            emit_state(&nav_handle);
+            if blocked {
+                emit_state(&nav_handle);
+            }
             !blocked
         })
         .on_page_load(move |_wv, payload| {
