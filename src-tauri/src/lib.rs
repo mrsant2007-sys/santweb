@@ -77,6 +77,33 @@ fn is_protected_live_url(raw_url: &str) -> bool {
 const MAX_PENDING_ACTIONS: usize = 5;
 const MAX_CLOSED_TABS: usize = 20;
 
+#[cfg(target_os = "macos")]
+mod macos_media {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static SCREEN_PROMPTED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" {
+        fn santweb_macos_configure_webview(wkwebview_ptr: *mut c_void);
+        fn santweb_macos_request_screen_capture_access();
+    }
+
+    pub fn configure_webview(wkwebview_ptr: *mut c_void) {
+        unsafe {
+            santweb_macos_configure_webview(wkwebview_ptr);
+        }
+    }
+
+    pub fn request_screen_capture_if_needed() {
+        if !SCREEN_PROMPTED.swap(true, Ordering::SeqCst) {
+            unsafe {
+                santweb_macos_request_screen_capture_access();
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "ios")]
 mod ios_bridge {
     use std::ffi::{c_char, CString};
@@ -607,6 +634,7 @@ fn spawn_tab_webview(
     let load_handle = app.clone();
     let load_tab_id = tab_id.to_string();
 
+    let is_meeting_url = is_protected_live_url(url.as_str());
     let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(url))
         .user_agent(browser_user_agent())
         .incognito(is_private)
@@ -701,13 +729,27 @@ fn spawn_tab_webview(
             emit_state(&load_handle);
         });
 
-    window
+    let child_wv = window
         .add_child(
             builder,
             LogicalPosition::new(LEFT_RAIL_WIDTH, CHROME_HEIGHT),
             LogicalSize::new(width, content_height),
         )
         .map_err(|e| format!("Gagal membuat tab webview: {}", e))?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = child_wv.with_webview(|platform_wv| {
+            macos_media::configure_webview(platform_wv.inner());
+        });
+        if is_meeting_url {
+            macos_media::request_screen_capture_if_needed();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (child_wv, is_meeting_url);
+    }
 
     enforce_live_webview_cap(app, tab_id);
     Ok(())
@@ -1631,6 +1673,10 @@ async fn navigate_to(
             .ok_or_else(|| "Main window tidak ditemukan.".to_string())?;
 
         if let Some(content) = app.get_webview(&active_id) {
+            #[cfg(target_os = "macos")]
+            if is_protected_live_url(target_url.as_str()) {
+                macos_media::request_screen_capture_if_needed();
+            }
             content
                 .navigate(target_url.clone())
                 .map_err(|e| format!("Gagal menavigasi halaman: {}", e))?;

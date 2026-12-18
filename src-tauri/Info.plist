@@ -7,6 +7,8 @@
   <key>NSCameraUsageDescription</key>
   <string>SantWeb memerlukan akses kamera untuk panggilan video, rapat online, dan situs web yang menggunakan kamera.</string>
   <key>NSAudioCaptureUsageDescription</key>
-  <string>SantWeb memerlukan akses audio untuk panggilan suara dan media di situs web.</string>
+  <string>SantWeb memerlukan akses audio sistem untuk panggilan suara, presentasi, dan media di situs web.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>SantWeb memerlukan izin rekam layar agar Anda dapat presentasi dan membagikan seluruh layar atau jendela aplikasi lain.</string>
 </dict>
 </plist>
