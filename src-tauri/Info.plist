@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>SantWeb memerlukan akses mikrofon untuk panggilan suara, rapat online, dan situs web yang menggunakan audio.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>SantWeb memerlukan akses kamera untuk panggilan video, rapat online, dan situs web yang menggunakan kamera.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>SantWeb memerlukan akses audio untuk panggilan suara dan media di situs web.</string>
+</dict>
+</plist>

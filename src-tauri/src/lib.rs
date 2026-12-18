@@ -610,13 +610,15 @@ fn spawn_tab_webview(
                     let _ = upgraded.set_scheme("https");
                     (true, Some(upgraded))
                 } else {
-                    if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == nav_tab_id) {
-                        tab.url = target_url.to_string();
-                        tab.title = label_from_url(target_url);
-                        tab.is_loading = true;
-                        tab.is_secure = scheme == "https";
-                        tab.is_hibernated = false;
-                        tab.last_active_at = now_unix_ms();
+                    if target_url.as_str() != "about:blank" {
+                        if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == nav_tab_id) {
+                            tab.url = target_url.to_string();
+                            tab.title = label_from_url(target_url);
+                            tab.is_loading = true;
+                            tab.is_secure = scheme == "https";
+                            tab.is_hibernated = false;
+                            tab.last_active_at = now_unix_ms();
+                        }
                     }
                     (false, None)
                 }
@@ -635,8 +637,11 @@ fn spawn_tab_webview(
         .on_page_load(move |_wv, payload| {
             let is_loading = matches!(payload.event(), PageLoadEvent::Started);
             let url_ref = payload.url();
-            let title = label_from_url(url_ref);
             let url_str = url_ref.to_string();
+            if url_str == "about:blank" {
+                return;
+            }
+            let title = label_from_url(url_ref);
 
             {
                 let state = load_handle.state::<Mutex<BrowserState>>();
