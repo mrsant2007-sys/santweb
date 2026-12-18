@@ -2,6 +2,19 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <WebKit/WebKit.h>
 
+static void santweb_invoke_bool_setter(id target, NSString *selectorName, BOOL value) {
+    if (!target || !selectorName) return;
+    SEL sel = NSSelectorFromString(selectorName);
+    if (![target respondsToSelector:sel]) return;
+    NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+    if (!sig) return;
+    NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+    [inv setSelector:sel];
+    [inv setTarget:target];
+    [inv setArgument:&value atIndex:2];
+    [inv invoke];
+}
+
 void santweb_macos_configure_webview(void *wkwebview_ptr) {
     if (!wkwebview_ptr) return;
     WKWebView *webView = (__bridge WKWebView *)wkwebview_ptr;
@@ -10,30 +23,13 @@ void santweb_macos_configure_webview(void *wkwebview_ptr) {
 
     WKPreferences *prefs = config.preferences;
     if (prefs) {
-        if (@available(macOS 12.3, *)) {
-            if ([prefs respondsToSelector:@selector(setElementFullscreenEnabled:)]) {
-                prefs.elementFullscreenEnabled = YES;
-            }
-        }
-        SEL screenCaptureSel = NSSelectorFromString(@"_setScreenCaptureEnabled:");
-        if ([prefs respondsToSelector:screenCaptureSel]) {
-            NSMethodSignature *sig = [prefs methodSignatureForSelector:screenCaptureSel];
-            if (sig) {
-                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
-                [inv setSelector:screenCaptureSel];
-                [inv setTarget:prefs];
-                BOOL enabled = YES;
-                [inv setArgument:&enabled atIndex:2];
-                [inv invoke];
-            }
-        }
+        santweb_invoke_bool_setter(prefs, @"setElementFullscreenEnabled:", YES);
+        santweb_invoke_bool_setter(prefs, @"_setScreenCaptureEnabled:", YES);
     }
 }
 
 void santweb_macos_request_screen_capture_access(void) {
-    if (@available(macOS 10.15, *)) {
-        if (!CGPreflightScreenCaptureAccess()) {
-            CGRequestScreenCaptureAccess();
-        }
+    if (!CGPreflightScreenCaptureAccess()) {
+        CGRequestScreenCaptureAccess();
     }
 }
