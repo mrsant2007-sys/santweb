@@ -21,7 +21,6 @@
     onSetTheme,
     onCreateTab,
     onReopenClosed,
-    onHibernateIdle,
     onOpenAi,
     onOpenPrivacy,
   }: {
@@ -36,7 +35,6 @@
     onSetTheme: (theme: ThemeId) => void;
     onCreateTab: (isPrivate?: boolean) => void;
     onReopenClosed: () => void;
-    onHibernateIdle: () => void;
     onOpenAi: () => void;
     onOpenPrivacy: () => void;
   } = $props();
@@ -83,13 +81,6 @@
         hint: "Shield",
         run: onOpenPrivacy,
       },
-      {
-        id: "act-hibernate",
-        group: "Memori",
-        label: "Hibernasi Tab Idle Sekarang",
-        hint: "RAM",
-        run: onHibernateIdle,
-      },
     ];
 
     if (closedTabsCount > 0) {
@@ -126,7 +117,6 @@
         id: `tab-${tab.id}`,
         group: "Tab Terbuka",
         label: tab.title,
-        hint: tab.is_hibernated ? "Hibernasi" : undefined,
         run: () => onSwitchTab(tab.id),
       });
     }

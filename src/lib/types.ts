@@ -70,7 +70,6 @@ export interface TabMeta {
   is_secure: boolean;
   is_private: boolean;
   is_pinned: boolean;
-  is_hibernated: boolean;
   workspace_id: string;
   last_active_at: number;
   blocked_count: number;
@@ -127,7 +126,6 @@ export interface BrowserSnapshot {
   bookmarks: Bookmark[];
   search_engine: string;
   theme: ThemeId;
-  hibernation_minutes: number;
   privacy: PrivacySettings;
   total_blocked: number;
   ai: AiStatus;

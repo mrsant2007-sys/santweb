@@ -36,7 +36,6 @@
         is_secure: true,
         is_private: false,
         is_pinned: false,
-        is_hibernated: false,
         workspace_id: "ws-default",
         last_active_at: Date.now(),
         blocked_count: 0,
@@ -53,7 +52,6 @@
     bookmarks: [],
     search_engine: "duckduckgo",
     theme: "azure",
-    hibernation_minutes: 3,
     privacy: {
       ad_blocker_enabled: true,
       tracker_protection_enabled: true,
@@ -113,7 +111,7 @@
       snapshot.tabs[0],
   );
   const isStartPage = $derived(
-    !activeTab || activeTab.url === START_PAGE_URL || activeTab.is_hibernated,
+    !activeTab || activeTab.url === START_PAGE_URL,
   );
   const isBookmarked = $derived(
     !!activeTab &&
@@ -131,10 +129,7 @@
       ),
   );
   const liveTabsCount = $derived(
-    snapshot.tabs.filter((t) => t.url !== START_PAGE_URL && !t.is_hibernated).length,
-  );
-  const hibernatedTabsCount = $derived(
-    snapshot.tabs.filter((t) => t.is_hibernated).length,
+    snapshot.tabs.filter((t) => t.url !== START_PAGE_URL).length,
   );
 
   const omniboxItems = $derived.by<OmniboxItem[]>(() => {
@@ -353,25 +348,6 @@
     }
   }
 
-  async function hibernateTab(tabId: string) {
-    try {
-      const next = await invoke<BrowserSnapshot>("hibernate_tab", { tabId });
-      applySnapshot(next);
-      showToast("Tab dihibernasi untuk menghemat RAM.");
-    } catch (err) {
-      showToast(String(err));
-    }
-  }
-
-  async function hibernateIdleTabs(silent = false) {
-    try {
-      const next = await invoke<BrowserSnapshot>("hibernate_idle_tabs");
-      applySnapshot(next);
-      if (!silent) showToast("Tab idle berhasil dihibernasi.");
-    } catch (err) {
-      if (!silent) showToast(String(err));
-    }
-  }
 
   async function reopenClosedTab() {
     try {
@@ -421,14 +397,6 @@
     }
   }
 
-  async function setHibernationMinutes(minutes: number) {
-    try {
-      const next = await invoke<BrowserSnapshot>("set_hibernation_minutes", { minutes });
-      applySnapshot(next);
-    } catch (err) {
-      showToast(String(err));
-    }
-  }
 
   async function clearBrowsingData() {
     try {
@@ -776,16 +744,8 @@
       void checkForUpdates(true);
     }, 3500);
 
-    // Poll idle tab hibernation every 30 seconds to keep RAM low
-    const idleInterval = setInterval(() => {
-      if (snapshot.hibernation_minutes > 0) {
-        void hibernateIdleTabs(true);
-      }
-    }, 30_000);
-
     return () => {
       clearTimeout(updateTimer);
-      clearInterval(idleInterval);
       if (unlisten) unlisten();
     };
   });
@@ -835,7 +795,6 @@
       onReorderTabs={reorderTabs}
       onPinTab={pinTab}
       onDuplicateTab={duplicateTab}
-      onHibernateTab={hibernateTab}
       onReopenClosed={reopenClosedTab}
       onOpenWorkspaces={() => togglePanel("workspaces")}
       onMinimize={() => invoke("window_minimize").catch(() => {})}
@@ -1110,12 +1069,10 @@
         bookmarks={snapshot.bookmarks}
         totalBlocked={snapshot.total_blocked}
         {liveTabsCount}
-        {hibernatedTabsCount}
         onNavigate={navigate}
         onOpenPalette={() => (paletteOpen = true)}
         onToggleTheme={cycleTheme}
         onOpenPanel={(p) => syncPanel(p)}
-        onHibernateIdle={() => hibernateIdleTabs(false)}
       />
     {/if}
   </main>
@@ -1140,8 +1097,6 @@
     onUpdatePrivacy={updatePrivacy}
     onToggleSiteShield={toggleSiteShield}
     onClearBrowsingData={clearBrowsingData}
-    onSetHibernationMinutes={setHibernationMinutes}
-    onHibernateIdleTabs={() => hibernateIdleTabs(false)}
     onCreateWorkspace={createWorkspace}
     onSwitchWorkspace={switchWorkspace}
     onDeleteWorkspace={deleteWorkspace}
@@ -1174,7 +1129,6 @@
     onSetTheme={setTheme}
     onCreateTab={createTab}
     onReopenClosed={reopenClosedTab}
-    onHibernateIdle={() => hibernateIdleTabs(false)}
     onOpenAi={() => syncPanel("ai")}
     onOpenPrivacy={() => syncPanel("privacy")}
   />

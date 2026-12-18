@@ -102,12 +102,10 @@
     bookmarks = [],
     totalBlocked,
     liveTabsCount,
-    hibernatedTabsCount,
     onNavigate,
     onOpenPalette,
     onToggleTheme,
     onOpenPanel,
-    onHibernateIdle,
   }: {
     isMac?: boolean;
     isWindows?: boolean;
@@ -117,12 +115,10 @@
     bookmarks?: Bookmark[];
     totalBlocked: number;
     liveTabsCount: number;
-    hibernatedTabsCount: number;
     onNavigate: (input: string) => void;
     onOpenPalette: () => void;
     onToggleTheme: () => void;
     onOpenPanel: (panel: PanelKind) => void;
-    onHibernateIdle: () => void;
   } = $props();
 
   function loadShortcuts(win: boolean): QuickShortcut[] {
@@ -725,20 +721,16 @@
           }}
         >
           <div class="ram-head">
-            <strong>SantWeb Shield &amp; RAM</strong>
-            <span class="ram-badge">{liveTabsCount}/12 Live</span>
+            <strong>SantWeb Shield</strong>
+            <span class="ram-badge">{liveTabsCount} Tab Aktif</span>
           </div>
           <div class="ram-row">
             <span>Iklan &amp; pelacak diblokir</span>
             <strong>{totalBlocked}</strong>
           </div>
-          <div class="ram-row">
-            <span>Tab dihibernasi (0 MB)</span>
-            <strong>{hibernatedTabsCount}</strong>
-          </div>
           <div class="menu-sep"></div>
           <button type="button" role="menuitem" onclick={() => { menuOpen = false; onOpenPanel("privacy"); }}>
-            <span>Shield &amp; RAM Saver</span>
+            <span>Privacy Shield</span>
             <small>🛡</small>
           </button>
           <button type="button" role="menuitem" onclick={() => { menuOpen = false; onOpenPanel("ai"); }}>
@@ -753,16 +745,6 @@
           </button>
           <button type="button" role="menuitem" onclick={() => { menuOpen = false; onOpenPanel("history"); }}>
             <span>Riwayat</span>
-          </button>
-          <button
-            type="button"
-            class="ram-btn"
-            onclick={() => {
-              onHibernateIdle();
-              menuOpen = false;
-            }}
-          >
-            Hibernasi Tab Idle Sekarang
           </button>
         </div>
       {/if}
@@ -810,16 +792,12 @@
         }}
       >
         <div class="ram-head">
-          <strong>RAM Saver Aktif</strong>
-          <span class="ram-badge">Max 12 Live</span>
+          <strong>SantWeb Shield</strong>
+          <span class="ram-badge">Aktif</span>
         </div>
         <div class="ram-row">
-          <span>WebView aktif di RAM</span>
-          <strong>{liveTabsCount} / 12</strong>
-        </div>
-        <div class="ram-row">
-          <span>Tab dihibernasi (0 MB)</span>
-          <strong>{hibernatedTabsCount}</strong>
+          <span>Tab web aktif</span>
+          <strong>{liveTabsCount}</strong>
         </div>
         <div class="ram-row">
           <span>Iklan &amp; pelacak diblokir</span>
@@ -837,16 +815,6 @@
             Ganti Tema ({theme})
           </button>
         {/if}
-        <button
-          type="button"
-          class="ram-btn"
-          onclick={() => {
-            onHibernateIdle();
-            ramPopoverOpen = false;
-          }}
-        >
-          Hibernasi Tab Idle Sekarang
-        </button>
       </div>
     {/if}
 

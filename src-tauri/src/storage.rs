@@ -64,9 +64,6 @@ fn default_theme() -> String {
     DEFAULT_THEME.to_string()
 }
 
-fn default_hibernation_minutes() -> u32 {
-    30
-}
 
 fn default_ai_provider() -> String {
     DEFAULT_AI_PROVIDER.to_string()
@@ -125,8 +122,6 @@ pub struct BrowserSettings {
     pub search_engine: String,
     #[serde(default = "default_theme")]
     pub theme: String,
-    #[serde(default = "default_hibernation_minutes")]
-    pub hibernation_minutes: u32,
     #[serde(default)]
     pub privacy: PrivacySettings,
     #[serde(default)]
@@ -138,7 +133,6 @@ impl Default for BrowserSettings {
         Self {
             search_engine: DEFAULT_SEARCH_ENGINE.to_string(),
             theme: DEFAULT_THEME.to_string(),
-            hibernation_minutes: default_hibernation_minutes(),
             privacy: PrivacySettings::default(),
             ai: AiSettings::default(),
         }

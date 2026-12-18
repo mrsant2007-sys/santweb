@@ -15,7 +15,6 @@
     onReorderTabs,
     onPinTab,
     onDuplicateTab,
-    onHibernateTab,
     onReopenClosed,
     onOpenWorkspaces,
     onMinimize,
@@ -35,7 +34,6 @@
     onReorderTabs: (fromId: string, toId: string) => void;
     onPinTab: (id: string) => void;
     onDuplicateTab: (id: string) => void;
-    onHibernateTab: (id: string) => void;
     onReopenClosed: () => void;
     onOpenWorkspaces: () => void;
     onMinimize?: () => void;
@@ -151,7 +149,6 @@
         class:active={tab.id === activeTabId}
         class:private={tab.is_private}
         class:pinned={tab.is_pinned}
-        class:hibernated={tab.is_hibernated}
         class:dragging={draggingTabId === tab.id}
         class:drag-over={dragOverTabId === tab.id}
         role="tab"
@@ -176,8 +173,6 @@
       >
         {#if tab.is_loading}
           <span class="spinner" aria-hidden="true"></span>
-        {:else if tab.is_hibernated}
-          <span class="sleep-tag" title="Tab dihibernasi (0 MB RAM)">zZ</span>
         {:else if tab.is_private}
           <span class="priv-dot" title="Tab Privat"></span>
         {:else if favicon}
@@ -339,18 +334,6 @@
     >
       Tab Privat Baru
     </button>
-    {#if t.id !== activeTabId && t.url !== START_PAGE_URL && !t.is_hibernated}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => {
-          onHibernateTab(t.id);
-          closeContextMenu();
-        }}
-      >
-        Hibernasi Tab (Hemat RAM)
-      </button>
-    {/if}
     <button
       type="button"
       class="danger"
@@ -516,10 +499,6 @@
     background: var(--private-soft);
   }
 
-  .tab-pill.hibernated {
-    opacity: 0.62;
-  }
-
   .tab-pill.dragging {
     opacity: 0.4;
   }
@@ -539,13 +518,6 @@
     height: 7px;
     border-radius: 50%;
     background: var(--private);
-    flex-shrink: 0;
-  }
-
-  .sleep-tag {
-    font-size: 9px;
-    font-weight: 700;
-    color: var(--text-subtle);
     flex-shrink: 0;
   }
 

@@ -33,8 +33,6 @@
     onUpdatePrivacy,
     onToggleSiteShield,
     onClearBrowsingData,
-    onSetHibernationMinutes,
-    onHibernateIdleTabs,
     onCreateWorkspace,
     onSwitchWorkspace,
     onDeleteWorkspace,
@@ -72,8 +70,6 @@
     onUpdatePrivacy: (next: PrivacySettings) => void;
     onToggleSiteShield: (host: string) => void;
     onClearBrowsingData: () => void;
-    onSetHibernationMinutes: (minutes: number) => void;
-    onHibernateIdleTabs: () => void;
     onCreateWorkspace: (name: string) => void;
     onSwitchWorkspace: (id: string) => void;
     onDeleteWorkspace: (id: string) => void;
@@ -112,11 +108,8 @@
       (t) => !t.is_private && t.url !== START_PAGE_URL && /^https?:\/\//.test(t.url),
     ),
   );
-  const hibernatedCount = $derived(
-    snapshot.tabs.filter((t) => t.is_hibernated).length,
-  );
   const liveWebviewCount = $derived(
-    snapshot.tabs.filter((t) => t.url !== START_PAGE_URL && !t.is_hibernated).length,
+    snapshot.tabs.filter((t) => t.url !== START_PAGE_URL).length,
   );
 
   function toggleResearchTab(id: string) {
@@ -159,7 +152,7 @@
         {#if panel === "ai"}
           SantWeb AI
         {:else if panel === "privacy"}
-          Privacy &amp; Memori
+          Privacy Shield
         {:else if panel === "workspaces"}
           Workspaces
         {:else if panel === "bookmarks"}
@@ -327,17 +320,13 @@
       {:else if panel === "privacy"}
         <div class="stat-grid">
           <div class="stat-card">
-            <span class="stat-num">{liveWebviewCount} / 12</span>
-            <span class="stat-lbl">WebView Aktif</span>
+            <span class="stat-num">{liveWebviewCount}</span>
+            <span class="stat-lbl">Tab Web Aktif</span>
           </div>
           <div class="stat-card">
-            <span class="stat-num">{hibernatedCount}</span>
-            <span class="stat-lbl">Tab Hibernasi</span>
+            <span class="stat-num">{snapshot.total_blocked}</span>
+            <span class="stat-lbl">Iklan &amp; Pelacak Diblokir</span>
           </div>
-        </div>
-        <div class="stat-card">
-          <span class="stat-num">{snapshot.total_blocked}</span>
-          <span class="stat-lbl">Total Iklan &amp; Pelacak Diblokir</span>
         </div>
 
         {#if activeHost}
@@ -410,26 +399,6 @@
           </label>
         </div>
 
-        <div class="card">
-          <div class="card-title">Penghemat Memori (Tab Hibernation)</div>
-          <label class="field">
-            <span>Hibernasi otomatis tab idle</span>
-            <select
-              value={String(snapshot.hibernation_minutes)}
-              onchange={(e) => onSetHibernationMinutes(Number(e.currentTarget.value))}
-            >
-              <option value="1">Setelah 1 menit (Ultra-Ringan)</option>
-              <option value="3">Setelah 3 menit (Rekomendasi)</option>
-              <option value="5">Setelah 5 menit</option>
-              <option value="15">Setelah 15 menit</option>
-              <option value="30">Setelah 30 menit</option>
-              <option value="0">Nonaktif</option>
-            </select>
-          </label>
-          <button type="button" class="ghost-btn" onclick={onHibernateIdleTabs}>
-            Hibernasi Tab Idle Sekarang
-          </button>
-        </div>
 
         <button type="button" class="ghost-btn danger" onclick={onClearBrowsingData}>
           Hapus Cookies, Cache &amp; Data Situs

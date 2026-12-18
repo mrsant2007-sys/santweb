@@ -38,8 +38,6 @@ const SIDEBAR_WIDTH: f64 = 340.0;
 const INITIAL_WIDTH: f64 = 1280.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const INITIAL_HEIGHT: f64 = 800.0;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const MAX_LIVE_WEBVIEWS: usize = 12;
 
 fn is_protected_live_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url) else {
@@ -226,7 +224,6 @@ struct TabMeta {
     is_secure: bool,
     is_private: bool,
     is_pinned: bool,
-    is_hibernated: bool,
     workspace_id: String,
     last_active_at: u64,
     blocked_count: u32,
@@ -258,7 +255,6 @@ struct BrowserSnapshot {
     bookmarks: Vec<Bookmark>,
     search_engine: String,
     theme: String,
-    hibernation_minutes: u32,
     privacy: PrivacySettings,
     total_blocked: u64,
     ai: AiStatus,
@@ -286,7 +282,6 @@ struct BrowserState {
     bookmarks: Vec<Bookmark>,
     search_engine: String,
     theme: String,
-    hibernation_minutes: u32,
     privacy: PrivacySettings,
     total_blocked: u64,
     ai: AiSettings,
@@ -307,7 +302,6 @@ impl BrowserState {
             bookmarks: self.bookmarks.clone(),
             search_engine: self.search_engine.clone(),
             theme: self.theme.clone(),
-            hibernation_minutes: self.hibernation_minutes,
             privacy: self.privacy.clone(),
             total_blocked: self.total_blocked,
             ai: AiStatus {
@@ -323,7 +317,6 @@ impl BrowserState {
         BrowserSettings {
             search_engine: self.search_engine.clone(),
             theme: self.theme.clone(),
-            hibernation_minutes: self.hibernation_minutes,
             privacy: self.privacy.clone(),
             ai: self.ai.clone(),
         }
@@ -656,7 +649,7 @@ fn apply_layout(app: &AppHandle, window: &Window) {
             .tabs
             .iter()
             .find(|t| t.id == guard.active_tab_id)
-            .map(|t| t.url == START_PAGE_URL || t.is_hibernated)
+            .map(|t| t.url == START_PAGE_URL)
             .unwrap_or(true);
         (
             guard.active_tab_id.clone(),
@@ -823,7 +816,6 @@ fn spawn_tab_webview(
                     tab.title = title.clone();
                     tab.is_loading = is_loading;
                     tab.is_secure = url_ref.scheme() == "https";
-                    tab.is_hibernated = false;
                     tab.last_active_at = now_unix_ms();
                     tab_is_private = tab.is_private;
                 }
@@ -861,68 +853,7 @@ fn spawn_tab_webview(
         let _ = (child_wv, is_meeting_url);
     }
 
-    enforce_live_webview_cap(app, tab_id);
     Ok(())
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn enforce_live_webview_cap(app: &AppHandle, keep_tab_id: &str) {
-    let to_close: Vec<String> = {
-        let state = app.state::<Mutex<BrowserState>>();
-        let mut guard = state.lock().unwrap();
-        let active_id = guard.active_tab_id.clone();
-
-        let mut live_ids: Vec<(String, bool, bool, u64)> = guard
-            .tabs
-            .iter()
-            .filter(|t| {
-                t.url != START_PAGE_URL
-                    && !t.is_hibernated
-                    && app.get_webview(&t.id).is_some()
-            })
-            .map(|t| {
-                (
-                    t.id.clone(),
-                    t.is_pinned,
-                    is_protected_live_url(&t.url),
-                    t.last_active_at,
-                )
-            })
-            .collect();
-
-        if live_ids.len() <= MAX_LIVE_WEBVIEWS {
-            return;
-        }
-
-        let mut excess = live_ids.len() - MAX_LIVE_WEBVIEWS;
-        // Sort non-pinned and non-protected tabs first, oldest last_active_at first
-        live_ids.sort_by_key(|(_, is_pinned, is_protected, last_active)| {
-            (*is_protected, *is_pinned, *last_active)
-        });
-
-        let mut evicted = Vec::new();
-        for (id, is_pinned, is_protected, _) in live_ids {
-            if excess == 0 {
-                break;
-            }
-            if id == keep_tab_id || id == active_id || is_pinned || is_protected {
-                continue;
-            }
-            if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == id) {
-                tab.is_hibernated = true;
-                tab.is_loading = false;
-            }
-            evicted.push(id);
-            excess -= 1;
-        }
-        evicted
-    };
-
-    for id in to_close {
-        if let Some(wv) = app.get_webview(&id) {
-            let _ = wv.close();
-        }
-    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -934,11 +865,9 @@ fn wake_tab_if_needed(app: &AppHandle, tab_id: &str) -> Result<(), String> {
         if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.last_active_at = now;
             if tab.url != START_PAGE_URL && app.get_webview(tab_id).is_none() {
-                tab.is_hibernated = false;
                 tab.is_loading = true;
                 Some((tab.url.clone(), tab.is_private))
             } else {
-                tab.is_hibernated = false;
                 None
             }
         } else {
@@ -1049,7 +978,6 @@ async fn create_tab(
             is_secure,
             is_private: private_mode,
             is_pinned: false,
-            is_hibernated: false,
             workspace_id: ws_id,
             last_active_at: now,
             blocked_count: 0,
@@ -1113,14 +1041,9 @@ async fn switch_tab(
         let now = now_unix_ms();
         if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.last_active_at = now;
-            let was_hibernated = tab.is_hibernated;
-            #[cfg(target_os = "ios")]
-            {
-                tab.is_hibernated = false;
-            }
-            (tab.url.clone(), tab.is_private, was_hibernated)
+            (tab.url.clone(), tab.is_private)
         } else {
-            (START_PAGE_URL.to_string(), false, false)
+            (START_PAGE_URL.to_string(), false)
         }
     };
 
@@ -1135,7 +1058,7 @@ async fn switch_tab(
 
     #[cfg(target_os = "ios")]
     {
-        let (url_str, is_private, _was_hibernated) = switch_meta;
+        let (url_str, is_private) = switch_meta;
         if url_str == START_PAGE_URL {
             ios_bridge::hide_all();
         } else {
@@ -1236,99 +1159,6 @@ async fn duplicate_tab(
 }
 
 #[tauri::command]
-async fn hibernate_tab(
-    app: AppHandle,
-    webview: Webview,
-    tab_id: String,
-) -> Result<BrowserSnapshot, String> {
-    ensure_chrome(&webview)?;
-
-    let can_hibernate = {
-        let state = app.state::<Mutex<BrowserState>>();
-        let mut guard = state.lock().unwrap();
-        if guard.active_tab_id == tab_id {
-            return Err("Tab yang sedang aktif tidak dapat dihibernasi.".to_string());
-        }
-        if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == tab_id) {
-            if tab.url == START_PAGE_URL {
-                false
-            } else {
-                tab.is_hibernated = true;
-                tab.is_loading = false;
-                true
-            }
-        } else {
-            return Err("Tab tidak ditemukan.".to_string());
-        }
-    };
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if can_hibernate {
-        if let Some(wv) = app.get_webview(&tab_id) {
-            let _ = wv.close();
-        }
-    }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = can_hibernate;
-    }
-
-    emit_state(&app);
-    let state = app.state::<Mutex<BrowserState>>();
-    let guard = state.lock().unwrap();
-    Ok(guard.snapshot())
-}
-
-#[tauri::command]
-async fn hibernate_idle_tabs(
-    app: AppHandle,
-    webview: Webview,
-) -> Result<BrowserSnapshot, String> {
-    ensure_chrome(&webview)?;
-
-    let to_hibernate: Vec<String> = {
-        let state = app.state::<Mutex<BrowserState>>();
-        let mut guard = state.lock().unwrap();
-        if guard.hibernation_minutes == 0 {
-            return Ok(guard.snapshot());
-        }
-        let threshold_ms = (guard.hibernation_minutes as u64) * 60_000;
-        let now = now_unix_ms();
-        let active_id = guard.active_tab_id.clone();
-        let mut ids = Vec::new();
-        for tab in guard.tabs.iter_mut() {
-            if tab.id != active_id
-                && !tab.is_pinned
-                && !tab.is_hibernated
-                && tab.url != START_PAGE_URL
-                && !is_protected_live_url(&tab.url)
-                && now.saturating_sub(tab.last_active_at) >= threshold_ms
-            {
-                tab.is_hibernated = true;
-                tab.is_loading = false;
-                ids.push(tab.id.clone());
-            }
-        }
-        ids
-    };
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    for id in &to_hibernate {
-        if let Some(wv) = app.get_webview(id) {
-            let _ = wv.close();
-        }
-    }
-
-    if !to_hibernate.is_empty() {
-        emit_state(&app);
-    }
-
-    let state = app.state::<Mutex<BrowserState>>();
-    let guard = state.lock().unwrap();
-    Ok(guard.snapshot())
-}
-
-#[tauri::command]
 async fn reopen_closed_tab(
     app: AppHandle,
     webview: Webview,
@@ -1396,7 +1226,6 @@ async fn reopen_closed_tab(
             is_secure,
             is_private: false,
             is_pinned: closed.is_pinned,
-            is_hibernated: false,
             workspace_id: ws_id.clone(),
             last_active_at: now,
             blocked_count: 0,
@@ -1471,7 +1300,6 @@ fn create_workspace(
             is_secure: true,
             is_private: false,
             is_pinned: false,
-            is_hibernated: false,
             workspace_id: ws_id.clone(),
             last_active_at: now_unix_ms(),
             blocked_count: 0,
@@ -1528,7 +1356,6 @@ async fn switch_workspace(
                 is_secure: true,
                 is_private: false,
                 is_pinned: false,
-                is_hibernated: false,
                 workspace_id,
                 last_active_at: now_unix_ms(),
                 blocked_count: 0,
@@ -1672,7 +1499,6 @@ async fn close_tab(
                     is_secure: true,
                     is_private: false,
                     is_pinned: false,
-                    is_hibernated: false,
                     workspace_id: active_ws,
                     last_active_at: now_unix_ms(),
                     blocked_count: 0,
@@ -1759,7 +1585,6 @@ async fn navigate_to(
             tab.title = label_from_url(&target_url);
             tab.is_loading = cfg!(not(any(target_os = "android", target_os = "ios")));
             tab.is_secure = target_url.scheme() == "https";
-            tab.is_hibernated = false;
             tab.last_active_at = now_unix_ms();
             tab_is_private = tab.is_private;
         }
@@ -1825,7 +1650,6 @@ fn go_home(app: AppHandle, webview: Webview) -> Result<BrowserSnapshot, String> 
             tab.title = START_PAGE_TITLE.to_string();
             tab.is_loading = false;
             tab.is_secure = true;
-            tab.is_hibernated = false;
             tab.last_active_at = now_unix_ms();
         }
         save_session(&app, &guard.session_data());
@@ -2121,28 +1945,6 @@ fn set_theme(
         let state = app.state::<Mutex<BrowserState>>();
         let mut guard = state.lock().unwrap();
         guard.theme = theme;
-        let settings = guard.settings();
-        save_settings(&app, &settings);
-        guard.snapshot()
-    };
-
-    emit_state(&app);
-    Ok(snapshot)
-}
-
-#[tauri::command]
-fn set_hibernation_minutes(
-    app: AppHandle,
-    webview: Webview,
-    minutes: u32,
-) -> Result<BrowserSnapshot, String> {
-    ensure_chrome(&webview)?;
-    let clamped = if minutes == 0 { 0 } else { minutes.clamp(1, 120) };
-
-    let snapshot = {
-        let state = app.state::<Mutex<BrowserState>>();
-        let mut guard = state.lock().unwrap();
-        guard.hibernation_minutes = clamped;
         let settings = guard.settings();
         save_settings(&app, &settings);
         guard.snapshot()
@@ -2731,8 +2533,6 @@ pub fn run() {
             reorder_tabs,
             pin_tab,
             duplicate_tab,
-            hibernate_tab,
-            hibernate_idle_tabs,
             reopen_closed_tab,
             create_workspace,
             switch_workspace,
@@ -2752,7 +2552,6 @@ pub fn run() {
             clear_history,
             set_search_engine,
             set_theme,
-            set_hibernation_minutes,
             update_privacy_settings,
             toggle_site_shield,
             clear_browsing_data,
@@ -2814,7 +2613,6 @@ pub fn run() {
                             is_secure: is_start || st.url.starts_with("https://"),
                             is_private: false,
                             is_pinned: st.is_pinned,
-                            is_hibernated: !is_start,
                             workspace_id: valid_ws,
                             last_active_at: now,
                             blocked_count: 0,
@@ -2841,7 +2639,6 @@ pub fn run() {
                     is_secure: true,
                     is_private: false,
                     is_pinned: false,
-                    is_hibernated: false,
                     workspace_id: active_workspace_id.clone(),
                     last_active_at: now,
                     blocked_count: 0,
@@ -2869,7 +2666,6 @@ pub fn run() {
                 bookmarks: load_bookmarks(app.handle()),
                 search_engine,
                 theme,
-                hibernation_minutes: settings.hibernation_minutes,
                 privacy: settings.privacy,
                 total_blocked: 0,
                 ai_has_api_key: ai::has_api_key(app.handle(), &settings.ai.provider),
