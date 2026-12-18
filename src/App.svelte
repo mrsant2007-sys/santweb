@@ -57,6 +57,8 @@
       tracker_protection_enabled: true,
       block_third_party_cookies: true,
       https_only: false,
+      data_saver_enabled: false,
+      news_feed_enabled: false,
       disabled_hosts: [],
     },
     total_blocked: 0,
@@ -85,6 +87,11 @@
 
   let toastText = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let dismissedPhishingUrl = $state("");
+  let pendingPermPrompt = $state<{
+    host: string;
+    permission: "camera" | "microphone" | "screen";
+  } | null>(null);
 
   let updateStatus = $state<"idle" | "checking" | "available" | "downloading" | "uptodate" | "error">("idle");
   let updateVersion = $state("");
@@ -397,6 +404,63 @@
     }
   }
 
+  async function toggleSensitiveHost(host: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("toggle_sensitive_host", { host });
+      applySnapshot(next);
+      showToast(`Status sensitif AI untuk ${host} diperbarui.`);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function toggleAiAllowedHost(host: string) {
+    try {
+      const next = await invoke<BrowserSnapshot>("toggle_ai_allowed_host", { host });
+      applySnapshot(next);
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  function openPermissionPrompt(host: string, permission: "camera" | "microphone" | "screen") {
+    pendingPermPrompt = { host, permission };
+  }
+
+  async function submitPermissionDecision(decision: "deny" | "allow_once" | "allow_site") {
+    if (!pendingPermPrompt) return;
+    const req = pendingPermPrompt;
+    pendingPermPrompt = null;
+    try {
+      const next = await invoke<BrowserSnapshot>("request_site_permission", {
+        host: req.host,
+        permission: req.permission,
+        decision,
+      });
+      applySnapshot(next);
+      showToast(
+        decision === "deny"
+          ? `Izin ${req.permission} ditolak untuk ${req.host}.`
+          : `Izin ${req.permission} diproses untuk ${req.host}.`,
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function importChromeBookmarks() {
+    try {
+      const [added, next] = await invoke<[number, BrowserSnapshot]>("import_chrome_bookmarks");
+      applySnapshot(next);
+      showToast(
+        added > 0
+          ? `${added} bookmark berhasil diimpor dari Chrome.`
+          : "Semua bookmark Chrome sudah ada di SantWeb.",
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
 
   async function clearBrowsingData() {
     try {
@@ -932,7 +996,7 @@
                 class:active={activePanel === "privacy"}
                 class:paused={isSiteShieldPaused}
                 onclick={() => togglePanel("privacy")}
-                title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield & RAM Saver"}
+                title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield"}
               >
                 <span class="shield-dot"></span>
                 <span>{snapshot.total_blocked}</span>
@@ -999,7 +1063,7 @@
                 class:active={activePanel === "privacy"}
                 class:paused={isSiteShieldPaused}
                 onclick={() => togglePanel("privacy")}
-                title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield & RAM Saver"}
+                title={isSiteShieldPaused ? "Shield dijeda di situs ini" : "Privacy Shield"}
               >
                 <span class="shield-dot"></span>
                 <span>{snapshot.total_blocked}</span>
@@ -1033,7 +1097,7 @@
               type="button"
               class="tool-btn"
               onclick={() => togglePanel("settings")}
-              title="Pengaturan, Tema & RAM"
+              title="Pengaturan & Tema"
               aria-label="Pengaturan"
             >
               •••
@@ -1069,10 +1133,14 @@
         bookmarks={snapshot.bookmarks}
         totalBlocked={snapshot.total_blocked}
         {liveTabsCount}
+        newsFeedEnabled={snapshot.privacy.news_feed_enabled}
+        isPrivate={activeTab?.is_private ?? false}
         onNavigate={navigate}
         onOpenPalette={() => (paletteOpen = true)}
         onToggleTheme={cycleTheme}
         onOpenPanel={(p) => syncPanel(p)}
+        onEnableNewsFeed={() =>
+          updatePrivacy({ ...snapshot.privacy, news_feed_enabled: true })}
       />
     {/if}
   </main>
@@ -1110,12 +1178,75 @@
     onRejectAction={rejectAiAction}
     onToggleAiConfig={() => (aiConfigOpen = !aiConfigOpen)}
     onChangeAiDraft={handleChangeAiDraft}
+    onToggleSensitiveHost={toggleSensitiveHost}
+    onToggleAiAllowedHost={toggleAiAllowedHost}
+    onRequestPermission={openPermissionPrompt}
+    onImportChromeBookmarks={importChromeBookmarks}
     {updateStatus}
     {updateVersion}
     {updateProgress}
     onCheckUpdate={() => checkForUpdates(false)}
     onInstallUpdate={installPendingUpdate}
   />
+
+  {#if snapshot.phishing_warning?.is_suspicious && activeTab && dismissedPhishingUrl !== activeTab.url}
+    <div class="phishing-banner" role="alert">
+      <div class="phish-text">
+        <strong>Peringatan Anti-Phishing:</strong>
+        <span>{snapshot.phishing_warning.reason}</span>
+      </div>
+      <div class="phish-actions">
+        {#if snapshot.phishing_warning.official_domain}
+          <button
+            type="button"
+            class="phish-safe"
+            onclick={() => navigate(`https://${snapshot.phishing_warning?.official_domain}`)}
+          >
+            Buka {snapshot.phishing_warning.official_domain}
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="phish-close"
+          onclick={() => (dismissedPhishingUrl = activeTab?.url ?? "")}
+        >
+          Tutup
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if pendingPermPrompt}
+    <div class="perm-backdrop" role="dialog" aria-modal="true" aria-label="Izin Perangkat SantWeb">
+      <div class="perm-dialog">
+        <h3>Permintaan Izin Perangkat</h3>
+        <p>
+          Situs <strong>{pendingPermPrompt.host}</strong> meminta akses ke
+          <strong>
+            {pendingPermPrompt.permission === "camera"
+              ? "Kamera"
+              : pendingPermPrompt.permission === "microphone"
+                ? "Mikrofon"
+                : "Rekam Layar"}
+          </strong>.
+        </p>
+        <p class="perm-sub">
+          SantWeb tidak pernah mengaktifkan kamera/mikrofon otomatis. Setelah Anda memilih Izinkan, dialog izin resmi sistem operasi akan muncul.
+        </p>
+        <div class="perm-btns">
+          <button type="button" class="perm-deny" onclick={() => submitPermissionDecision("deny")}>
+            Tolak
+          </button>
+          <button type="button" class="perm-once" onclick={() => submitPermissionDecision("allow_once")}>
+            Izinkan Sekali
+          </button>
+          <button type="button" class="perm-site" onclick={() => submitPermissionDecision("allow_site")}>
+            Izinkan untuk Situs Ini
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   <CommandPalette
     open={paletteOpen}
@@ -1496,5 +1627,130 @@
     font-size: 12.5px;
     font-weight: 600;
     box-shadow: var(--shadow-lg);
+  }
+
+  .phishing-banner {
+    position: fixed;
+    top: calc(var(--chrome-height) + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 148;
+    max-width: min(680px, 92vw);
+    padding: 10px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--danger);
+    background: var(--sidebar-bg);
+    color: var(--text);
+    box-shadow: var(--shadow-lg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12.5px;
+  }
+
+  .phish-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .phish-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .phish-safe {
+    padding: 6px 10px;
+    border-radius: 9px;
+    border: none;
+    background: var(--danger);
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .phish-close {
+    padding: 6px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+
+  .perm-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 160;
+    background: rgba(6, 12, 32, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .perm-dialog {
+    width: min(420px, 94vw);
+    padding: 18px;
+    border-radius: 16px;
+    border: 1px solid var(--border-strong);
+    background: var(--sidebar-bg);
+    color: var(--text);
+    box-shadow: var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 13px;
+  }
+
+  .perm-dialog h3 {
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .perm-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .perm-btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .perm-deny,
+  .perm-once,
+  .perm-site {
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .perm-deny {
+    border: 1px solid var(--danger);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .perm-once {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .perm-site {
+    border: none;
+    background: var(--accent);
+    color: var(--accent-text);
   }
 </style>

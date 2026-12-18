@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
   import {
     AI_PROVIDERS,
     SEARCH_ENGINES,
@@ -6,8 +7,10 @@
     THEMES,
     extractHost,
     formatTime,
+    type AiContextPreview,
     type BrowserSnapshot,
     type ChatMessage,
+    type NetworkAuditEntry,
     type PanelKind,
     type PrivacySettings,
     type TabMeta,
@@ -46,6 +49,10 @@
     onRejectAction,
     onToggleAiConfig,
     onChangeAiDraft,
+    onToggleSensitiveHost,
+    onToggleAiAllowedHost,
+    onRequestPermission,
+    onImportChromeBookmarks,
     updateStatus = "idle",
     updateVersion = "",
     updateProgress = 0,
@@ -83,6 +90,10 @@
     onRejectAction: (actionId: string) => void;
     onToggleAiConfig: () => void;
     onChangeAiDraft: (field: "provider" | "model" | "key", value: string) => void;
+    onToggleSensitiveHost?: (host: string) => void;
+    onToggleAiAllowedHost?: (host: string) => void;
+    onRequestPermission?: (host: string, permission: "camera" | "microphone" | "screen") => void;
+    onImportChromeBookmarks?: () => void;
     updateStatus?: "idle" | "checking" | "available" | "downloading" | "uptodate" | "error";
     updateVersion?: string;
     updateProgress?: number;
@@ -92,11 +103,62 @@
 
   let aiMode = $state<"chat" | "research">("chat");
   let promptInput = $state("");
-  let includePageContext = $state(true);
+  let includePageContext = $state(false);
+  let contextPreview = $state<AiContextPreview | null>(null);
+  let previewLoading = $state(false);
+  let networkAudit = $state<NetworkAuditEntry[]>([]);
+  let auditOpen = $state(false);
   let selectedResearchTabs = $state<string[]>([]);
   let newWorkspaceName = $state("");
 
+  async function refreshContextPreview() {
+    previewLoading = true;
+    try {
+      contextPreview = await invoke<AiContextPreview>("preview_ai_context", {
+        includePageContext,
+      });
+    } catch {
+      contextPreview = null;
+    } finally {
+      previewLoading = false;
+    }
+  }
+
+  async function loadNetworkAudit() {
+    try {
+      networkAudit = await invoke<NetworkAuditEntry[]>("get_network_audit");
+    } catch {
+      networkAudit = [];
+    }
+  }
+
+  $effect(() => {
+    if (panel === "ai") {
+      const _dep = [includePageContext, activeTab?.url, snapshot.ai.provider, snapshot.ai.model, snapshot.ai_sensitive_hosts?.length];
+      void _dep;
+      void refreshContextPreview();
+    }
+  });
+
+  $effect(() => {
+    if (panel === "privacy" && auditOpen) {
+      void loadNetworkAudit();
+    }
+  });
+
   const activeHost = $derived(activeTab ? extractHost(activeTab.url) : "");
+  const isHostSensitive = $derived(
+    !!activeHost &&
+      (snapshot.ai_sensitive_hosts ?? []).some(
+        (h) => h.toLowerCase().replace(/^www\./, "") === activeHost,
+      ),
+  );
+  const isHostAiAllowed = $derived(
+    !!activeHost &&
+      (snapshot.ai_allowed_hosts ?? []).some(
+        (h) => h.toLowerCase().replace(/^www\./, "") === activeHost,
+      ),
+  );
   const isHostExempt = $derived(
     !!activeHost &&
       snapshot.privacy.disabled_hosts.some(
@@ -263,18 +325,80 @@
             {/if}
           </div>
         {:else}
-          <label class="check-row compact">
-            <input type="checkbox" bind:checked={includePageContext} />
-            <span>Sertakan konteks halaman aktif (opt-in)</span>
-          </label>
+          <div class="card">
+            <div class="card-title">Kontrol Konteks Halaman (Default: OFF)</div>
+            <label class="check-row compact">
+              <input type="checkbox" bind:checked={includePageContext} />
+              <span>Sertakan teks halaman aktif saat mengirim prompt</span>
+            </label>
+
+            {#if contextPreview}
+              <div class="preview-box" class:blocked={!!contextPreview.blocked_reason}>
+                <div><strong>Provider:</strong> {contextPreview.provider} ({contextPreview.model})</div>
+                <div><strong>Domain:</strong> {contextPreview.domain || "-"}</div>
+                <div><strong>Jenis data:</strong> {contextPreview.data_type}</div>
+                {#if includePageContext}
+                  <div><strong>Estimasi karakter:</strong> {contextPreview.estimated_chars.toLocaleString("id-ID")} karakter</div>
+                {/if}
+                <div>
+                  <strong>Keluar perangkat:</strong>
+                  {contextPreview.leaves_device ? "Ya (dikirim ke API provider)" : "Tidak"}
+                </div>
+                {#if contextPreview.blocked_reason}
+                  <div class="preview-err">{contextPreview.blocked_reason}</div>
+                {/if}
+              </div>
+            {:else if previewLoading}
+              <p class="muted">Memeriksa keamanan konteks halaman...</p>
+            {/if}
+
+            <div class="btn-row">
+              {#if includePageContext}
+                <button
+                  type="button"
+                  class="ghost-btn sm"
+                  onclick={() => {
+                    includePageContext = false;
+                    contextPreview = null;
+                  }}
+                >
+                  Hapus Konteks
+                </button>
+              {/if}
+              {#if activeHost && onToggleAiAllowedHost && !isHostSensitive}
+                <button
+                  type="button"
+                  class="ghost-btn sm"
+                  onclick={() => onToggleAiAllowedHost(activeHost)}
+                >
+                  {isHostAiAllowed ? "Cabut Izin Domain" : "Izinkan Domain Ini"}
+                </button>
+              {/if}
+              {#if activeHost && onToggleSensitiveHost}
+                <button
+                  type="button"
+                  class="ghost-btn sm"
+                  onclick={() => onToggleSensitiveHost(activeHost)}
+                >
+                  {isHostSensitive ? "Buka Tanda Sensitif" : "Tandai Sensitif"}
+                </button>
+              {/if}
+            </div>
+          </div>
         {/if}
 
         {#if snapshot.pending_actions.length > 0}
           <div class="card warn-card">
-            <div class="card-title">Persetujuan Aksi AI</div>
+            <div class="card-title">Persetujuan Aksi AI (Wajib Konfirmasi)</div>
             {#each snapshot.pending_actions as act (act.id)}
               <div class="action-item">
-                <span>{act.description}</span>
+                <strong>{act.description}</strong>
+                {#if act.reason}
+                  <small class="muted">Alasan: {act.reason}</small>
+                {/if}
+                {#if act.source}
+                  <small class="muted">Sumber: {act.source} · Risiko: {act.risk ?? "medium"}</small>
+                {/if}
                 <div class="btn-row">
                   <button type="button" class="primary-btn sm" onclick={() => onApproveAction(act.id)}>
                     Izinkan
@@ -348,9 +472,14 @@
         {/if}
 
         <div class="card">
-          <div class="card-title">Proteksi Global</div>
+          <div class="card-title">Proteksi Global &amp; Hemat Kuota</div>
+          {#if snapshot.filter_list}
+            <p class="muted">
+              Filter List v{snapshot.filter_list.version} ({snapshot.filter_list.ad_domain_count} domain iklan, {snapshot.filter_list.tracker_domain_count} pelacak)
+            </p>
+          {/if}
           <label class="toggle-row">
-            <span>Blokir Iklan (termasuk YouTube)</span>
+            <span>Blokir Iklan (Network + Kosmetik)</span>
             <input
               type="checkbox"
               checked={snapshot.privacy.ad_blocker_enabled}
@@ -374,7 +503,7 @@
             />
           </label>
           <label class="toggle-row">
-            <span>Isolasi Cookie Pihak Ketiga</span>
+            <span>Blokir Cookie Pihak Ketiga</span>
             <input
               type="checkbox"
               checked={snapshot.privacy.block_third_party_cookies}
@@ -397,8 +526,80 @@
                 })}
             />
           </label>
+          <label class="toggle-row">
+            <span>Mode Hemat Kuota (Lazy Media)</span>
+            <input
+              type="checkbox"
+              checked={snapshot.privacy.data_saver_enabled}
+              onchange={(e) =>
+                onUpdatePrivacy({
+                  ...snapshot.privacy,
+                  data_saver_enabled: e.currentTarget.checked,
+                })}
+            />
+          </label>
+          <label class="toggle-row">
+            <span>Berita Harian Indonesia (Opt-in)</span>
+            <input
+              type="checkbox"
+              checked={snapshot.privacy.news_feed_enabled}
+              onchange={(e) =>
+                onUpdatePrivacy({
+                  ...snapshot.privacy,
+                  news_feed_enabled: e.currentTarget.checked,
+                })}
+            />
+          </label>
         </div>
 
+        {#if activeHost && onRequestPermission}
+          <div class="card">
+            <div class="card-title">Izin Perangkat untuk {activeHost}</div>
+            <p class="muted">
+              Kamera, mikrofon, dan layar tidak pernah diminta otomatis. Minta izin hanya saat Anda butuhkan:
+            </p>
+            <div class="btn-row">
+              <button type="button" class="ghost-btn sm" onclick={() => onRequestPermission(activeHost, "camera")}>
+                Kamera
+              </button>
+              <button type="button" class="ghost-btn sm" onclick={() => onRequestPermission(activeHost, "microphone")}>
+                Mikrofon
+              </button>
+              <button type="button" class="ghost-btn sm" onclick={() => onRequestPermission(activeHost, "screen")}>
+                Layar
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        <div class="card">
+          <div class="card-title">Audit Koneksi Jaringan (Transparansi)</div>
+          <p class="muted">
+            SantWeb tidak menghubungi proxy favicon pihak ketiga dan menonaktifkan feed berita secara default.
+          </p>
+          <button
+            type="button"
+            class="ghost-btn sm"
+            onclick={() => {
+              auditOpen = !auditOpen;
+              if (auditOpen) void loadNetworkAudit();
+            }}
+          >
+            {auditOpen ? "Sembunyikan Audit Koneksi" : "Lihat Daftar Koneksi SantWeb"}
+          </button>
+          {#if auditOpen}
+            <div class="list-stack">
+              {#each networkAudit as item (item.id)}
+                <div class="audit-row">
+                  <strong>{item.purpose}</strong>
+                  <small class="muted">Endpoint: {item.endpoint}</small>
+                  <small class="muted">Status: {item.active_now ? "Aktif" : "Nonaktif"} ({item.trigger})</small>
+                  <small class="muted">{item.privacy_note}</small>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
 
         <button type="button" class="ghost-btn danger" onclick={onClearBrowsingData}>
           Hapus Cookies, Cache &amp; Data Situs
@@ -510,6 +711,18 @@
             {/each}
           </div>
         </div>
+
+        {#if onImportChromeBookmarks}
+          <div class="card">
+            <div class="card-title">Migrasi dari Google Chrome</div>
+            <p class="muted">
+              Impor bookmark lokal dari profil Default Google Chrome langsung ke SantWeb tanpa mengirim data ke cloud.
+            </p>
+            <button type="button" class="primary-btn" onclick={onImportChromeBookmarks}>
+              Impor Bookmark Chrome (1-Klik)
+            </button>
+          </div>
+        {/if}
 
         <div class="card">
           <div class="card-title">Pembaruan Aplikasi (Auto-Update)</div>
@@ -983,5 +1196,39 @@
     color: var(--text-subtle);
     font-size: 12.5px;
     line-height: 1.5;
+  }
+
+  .preview-box {
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-muted);
+    font-size: 11.5px;
+    line-height: 1.45;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .preview-box.blocked {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+  }
+
+  .preview-err {
+    color: var(--danger);
+    font-weight: 600;
+    margin-top: 3px;
+  }
+
+  .audit-row {
+    padding: 8px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface-muted);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 11.5px;
   }
 </style>

@@ -100,7 +100,52 @@ export interface PrivacySettings {
   tracker_protection_enabled: boolean;
   block_third_party_cookies: boolean;
   https_only: boolean;
+  data_saver_enabled: boolean;
+  news_feed_enabled: boolean;
   disabled_hosts: string[];
+}
+
+export interface SitePermissionRecord {
+  host: string;
+  permission: "camera" | "microphone" | "screen" | string;
+  decision: "deny" | "allow_once" | "allow_site" | string;
+  updated_at: number;
+}
+
+export interface PhishingAssessment {
+  is_suspicious: boolean;
+  risk_level: string;
+  suspected_brand: string | null;
+  official_domain: string | null;
+  reason: string;
+}
+
+export interface FilterListMetadata {
+  version: string;
+  updated_at: string;
+  ad_domain_count: number;
+  tracker_domain_count: number;
+  cosmetic_rule_count: number;
+}
+
+export interface AiContextPreview {
+  provider: string;
+  model: string;
+  url: string;
+  domain: string;
+  data_type: string;
+  estimated_chars: number;
+  leaves_device: boolean;
+  blocked_reason: string | null;
+}
+
+export interface NetworkAuditEntry {
+  id: string;
+  endpoint: string;
+  purpose: string;
+  trigger: string;
+  active_now: boolean;
+  privacy_note: string;
 }
 
 export interface AiStatus {
@@ -114,6 +159,9 @@ export interface ProposedAction {
   action_type: string;
   target: string;
   description: string;
+  reason?: string;
+  source?: string;
+  risk?: string;
 }
 
 export interface BrowserSnapshot {
@@ -130,6 +178,11 @@ export interface BrowserSnapshot {
   total_blocked: number;
   ai: AiStatus;
   pending_actions: ProposedAction[];
+  phishing_warning?: PhishingAssessment | null;
+  site_permissions?: SitePermissionRecord[];
+  ai_sensitive_hosts?: string[];
+  ai_allowed_hosts?: string[];
+  filter_list?: FilterListMetadata;
 }
 
 export interface AiReply {

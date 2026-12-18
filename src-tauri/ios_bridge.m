@@ -5,6 +5,20 @@
 
 static void *kSantWebProgressContext = &kSantWebProgressContext;
 
+typedef void (*SantWebIOSNavCallback)(
+    const char *tab_id,
+    const char *url,
+    const char *title,
+    bool is_loading,
+    bool has_error
+);
+
+static SantWebIOSNavCallback gNavCallback = NULL;
+
+void santweb_ios_set_nav_callback(SantWebIOSNavCallback cb) {
+    gNavCallback = cb;
+}
+
 @interface SantWebIOSManager : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property (nonatomic, strong) NSMutableDictionary<NSString *, WKWebView *> *webviews;
 @property (nonatomic, strong) NSMutableArray<NSString *> *lruOrder;
@@ -13,10 +27,12 @@ static void *kSantWebProgressContext = &kSantWebProgressContext;
 @property (nonatomic, strong, nullable) NSLayoutConstraint *topConstraint;
 @property (nonatomic, strong, nullable) NSLayoutConstraint *bottomConstraint;
 @property (nonatomic, copy, nullable) NSString *activeTabId;
+@property (nonatomic, strong, nullable) WKContentRuleList *compiledRuleList;
 @property (nonatomic, assign) BOOL overlayHidden;
 @property (nonatomic, assign) CGFloat topInset;
 @property (nonatomic, assign) CGFloat bottomInset;
 + (instancetype)shared;
+- (void)applyRuleListToAllWebViews:(WKContentRuleList *)ruleList;
 @end
 
 @implementation SantWebIOSManager
@@ -40,6 +56,38 @@ static void *kSantWebProgressContext = &kSantWebProgressContext;
         _bottomInset = 76.0;
     }
     return self;
+}
+
+- (nullable NSString *)tabIdForWebView:(WKWebView *)wv {
+    for (NSString *tid in self.webviews) {
+        if (self.webviews[tid] == wv) {
+            return tid;
+        }
+    }
+    return nil;
+}
+
+- (void)notifyNavForWebView:(WKWebView *)wv isLoading:(BOOL)isLoading hasError:(BOOL)hasError {
+    if (!gNavCallback || !wv) return;
+    NSString *tid = [self tabIdForWebView:wv];
+    if (!tid) return;
+    NSString *urlStr = wv.URL.absoluteString ?: @"";
+    NSString *titleStr = wv.title ?: @"";
+    gNavCallback(tid.UTF8String, urlStr.UTF8String, titleStr.UTF8String, isLoading ? true : false, hasError ? true : false);
+}
+
+- (void)applyRuleListToAllWebViews:(WKContentRuleList *)ruleList {
+    self.compiledRuleList = ruleList;
+    for (NSString *tid in self.webviews) {
+        WKWebView *wv = self.webviews[tid];
+        WKUserContentController *ucc = wv.configuration.userContentController;
+        if (ucc) {
+            [ucc removeAllContentRuleLists];
+            if (ruleList) {
+                [ucc addContentRuleList:ruleList];
+            }
+        }
+    }
 }
 
 - (nullable UIView *)rootWindowView {
@@ -125,7 +173,7 @@ static void *kSantWebProgressContext = &kSantWebProgressContext;
 - (void)touchLRU:(NSString *)tabId {
     [self.lruOrder removeObject:tabId];
     [self.lruOrder addObject:tabId];
-    while (self.lruOrder.count > 3) {
+    while (self.lruOrder.count > 4) {
         NSString *oldest = self.lruOrder.firstObject;
         if ([oldest isEqualToString:self.activeTabId]) {
             if (self.lruOrder.count > 1) {
@@ -164,9 +212,14 @@ static void *kSantWebProgressContext = &kSantWebProgressContext;
 
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
     config.allowsInlineMediaPlayback = YES;
+    // Tab privat WAJIB memakai nonPersistentDataStore agar tidak membocorkan cookie/storage ke tab biasa
     config.websiteDataStore = isPrivate
         ? [WKWebsiteDataStore nonPersistentDataStore]
         : [WKWebsiteDataStore defaultDataStore];
+
+    if (self.compiledRuleList) {
+        [config.userContentController addContentRuleList:self.compiledRuleList];
+    }
 
     WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
     wv.translatesAutoresizingMaskIntoConstraints = NO;
@@ -247,16 +300,32 @@ static void *kSantWebProgressContext = &kSantWebProgressContext;
     [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
 }
 
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    [self notifyNavForWebView:webView isLoading:YES hasError:NO];
+}
+
+- (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    [self notifyNavForWebView:webView isLoading:YES hasError:NO];
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     [webView.scrollView.refreshControl endRefreshing];
     if (self.progressBar) {
         self.progressBar.hidden = YES;
     }
+    [self notifyNavForWebView:webView isLoading:NO hasError:NO];
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [webView.scrollView.refreshControl endRefreshing];
+    if (error.code == NSURLErrorCancelled) return;
+    [self notifyNavForWebView:webView isLoading:NO hasError:YES];
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     [webView.scrollView.refreshControl endRefreshing];
     if (error.code == NSURLErrorCancelled) return;
+    [self notifyNavForWebView:webView isLoading:NO hasError:YES];
     NSString *msg = [error.localizedDescription stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"];
     NSString *html = [NSString stringWithFormat:
         @"<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -270,6 +339,11 @@ static void *kSantWebProgressContext = &kSantWebProgressContext;
     [webView loadHTMLString:html baseURL:nil];
 }
 
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    // Recovery otomatis saat proses WebKit dihentikan sistem iOS (memory pressure)
+    [webView reload];
+}
+
 - (nullable WKWebView *)webView:(WKWebView *)webView
  createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
             forNavigationAction:(WKNavigationAction *)navigationAction
@@ -281,6 +355,24 @@ static void *kSantWebProgressContext = &kSantWebProgressContext;
 }
 
 @end
+
+void santweb_ios_update_content_rules(const char *rules_json) {
+    if (!rules_json) return;
+    NSString *jsonStr = [NSString stringWithUTF8String:rules_json];
+    if (!jsonStr || jsonStr.length == 0) return;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[WKContentRuleListStore defaultStore]
+            compileContentRuleListForIdentifier:@"com.santweb.ios.shield.rules"
+                         encodedContentRuleList:jsonStr
+                              completionHandler:^(WKContentRuleList *ruleList, NSError *error) {
+                                  if (error || !ruleList) return;
+                                  dispatch_async(dispatch_get_main_queue(), ^{
+                                      [[SantWebIOSManager shared] applyRuleListToAllWebViews:ruleList];
+                                  });
+                              }];
+    });
+}
 
 void santweb_ios_navigate(const char *tab_id, const char *url_str, bool is_private, double top_inset, double bottom_inset) {
     if (!tab_id || !url_str) return;
@@ -401,10 +493,25 @@ void santweb_ios_stop(const char *tab_id) {
     });
 }
 
-void santweb_ios_clear_data(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+/// Menunggu penyelesaian operasi penghapusan WKWebsiteDataStore sebelum mengembalikan hasil ke Rust.
+bool santweb_ios_clear_data(void) {
+    if ([NSThread isMainThread]) {
+        // Jangan deadlock main thread: jalankan async dan kembalikan false agar caller tahu sedang diproses
         NSSet<NSString *> *types = [WKWebsiteDataStore allWebsiteDataTypes];
         NSDate *since = [NSDate dateWithTimeIntervalSince1970:0];
         [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:types modifiedSince:since completionHandler:^{}];
+        return false;
+    }
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block BOOL finished = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSSet<NSString *> *types = [WKWebsiteDataStore allWebsiteDataTypes];
+        NSDate *since = [NSDate dateWithTimeIntervalSince1970:0];
+        [[WKWebsiteDataStore defaultDataStore] removeDataOfTypes:types modifiedSince:since completionHandler:^{
+            finished = YES;
+            dispatch_semaphore_signal(sem);
+        }];
     });
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
+    return finished ? true : false;
 }

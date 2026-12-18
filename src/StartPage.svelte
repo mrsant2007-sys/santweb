@@ -102,10 +102,13 @@
     bookmarks = [],
     totalBlocked,
     liveTabsCount,
+    newsFeedEnabled = false,
+    isPrivate = false,
     onNavigate,
     onOpenPalette,
     onToggleTheme,
     onOpenPanel,
+    onEnableNewsFeed,
   }: {
     isMac?: boolean;
     isWindows?: boolean;
@@ -115,10 +118,13 @@
     bookmarks?: Bookmark[];
     totalBlocked: number;
     liveTabsCount: number;
+    newsFeedEnabled?: boolean;
+    isPrivate?: boolean;
     onNavigate: (input: string) => void;
     onOpenPalette: () => void;
     onToggleTheme: () => void;
     onOpenPanel: (panel: PanelKind) => void;
+    onEnableNewsFeed?: () => void;
   } = $props();
 
   function loadShortcuts(win: boolean): QuickShortcut[] {
@@ -142,26 +148,24 @@
   let newName = $state("");
   let newUrl = $state("");
   let menuOpen = $state(false);
-  let ramPopoverOpen = $state(false);
+  let statusPopoverOpen = $state(false);
   let newsItems = $state<NewsItem[]>([]);
   let newsLoading = $state(false);
   let newsLoaded = $state(false);
   let iconStep = $state<Record<string, number>>({});
 
   function faviconCandidates(rawUrl: string): string[] {
-    const host = extractHost(rawUrl);
-    if (!host) return [];
-    const list = [
-      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`,
-      `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`,
-    ];
+    if (isPrivate) return [];
     try {
-      const origin = new URL(rawUrl).origin;
-      if (origin && origin !== "null") list.push(`${origin}/favicon.ico`);
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return [];
+      if (parsed.origin && parsed.origin !== "null") {
+        return [`${parsed.origin}/favicon.ico`];
+      }
     } catch {
       // ignore invalid URL
     }
-    return list;
+    return [];
   }
 
   function advanceIcon(key: string, currentStep: number) {
@@ -169,6 +173,10 @@
   }
 
   async function loadDailyNews(force = false) {
+    if (!newsFeedEnabled || isPrivate) {
+      newsItems = [];
+      return;
+    }
     newsLoading = true;
     try {
       const fetched = await invoke<NewsItem[]>("get_daily_news", { force });
@@ -189,8 +197,11 @@
   });
 
   $effect(() => {
-    if (isMac && !newsLoaded) {
+    if (isMac && newsFeedEnabled && !isPrivate && !newsLoaded) {
       void loadDailyNews(false);
+    } else if (!newsFeedEnabled || isPrivate) {
+      newsItems = [];
+      newsLoaded = false;
     }
   });
 
@@ -287,7 +298,7 @@
 
   function closePopovers() {
     menuOpen = false;
-    ramPopoverOpen = false;
+    statusPopoverOpen = false;
   }
 </script>
 
@@ -319,7 +330,7 @@
           class="circle-glass"
           onclick={(e) => {
             e.stopPropagation();
-            ramPopoverOpen = false;
+            statusPopoverOpen = false;
             menuOpen = !menuOpen;
           }}
           title="Menu SantWeb"
@@ -343,7 +354,7 @@
             }}
           >
             <button type="button" role="menuitem" onclick={() => { menuOpen = false; onOpenPanel("privacy"); }}>
-              <span>Shield &amp; RAM Saver</span>
+              <span>Privacy Shield</span>
               <small>{totalBlocked} blokir</small>
             </button>
             <button type="button" role="menuitem" onclick={() => { menuOpen = false; onOpenPanel("ai"); }}>
@@ -658,7 +669,20 @@
             </div>
 
             <div class="news-list">
-              {#if newsLoading && newsItems.length === 0}
+              {#if isPrivate}
+                <div class="news-optin">
+                  <small>Feed berita dinonaktifkan otomatis di Tab Privat demi privasi Anda.</small>
+                </div>
+              {:else if !newsFeedEnabled}
+                <div class="news-optin">
+                  <small>Berita Harian (sumber: Google News RSS Indonesia) bersifat opt-in agar SantWeb tidak melakukan koneksi eksternal saat startup.</small>
+                  {#if onEnableNewsFeed}
+                    <button type="button" class="optin-btn" onclick={onEnableNewsFeed}>
+                      Aktifkan Berita Harian
+                    </button>
+                  {/if}
+                </div>
+              {:else if newsLoading && newsItems.length === 0}
                 {#each [0, 1, 2] as idx (idx)}
                   <div class="news-skeleton">
                     <span class="sk-line"></span>
@@ -687,16 +711,12 @@
             type="button"
             class="status-strip"
             onclick={() => onOpenPanel("privacy")}
-            title="Buka Privacy Shield & RAM Saver"
+            title="Buka Privacy Shield & Audit Koneksi"
           >
             <span class="status-left">
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                <circle cx="15" cy="9" r="3.6" fill="#FBBF24" />
-                <path d="M7.5 18h9.2a3.3 3.3 0 0 0 .4-6.58A4.8 4.8 0 0 0 7.7 10.6 3.7 3.7 0 0 0 7.5 18Z" fill="#FFFFFF" />
-              </svg>
-              <strong>28°C</strong>
+              <strong>Shield</strong>
               <span class="status-dot">•</span>
-              <span class="status-loc">Tangerang Selatan</span>
+              <span class="status-loc">{totalBlocked} diblokir · {liveTabsCount} tab aktif</span>
             </span>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m9 6 6 6-6 6" />
@@ -707,7 +727,7 @@
     {/if}
   </div>
 
-  <!-- Bottom-left control: macOS Sliders Circle (with quick menu + RAM stats) vs Windows/Linux Brand Footer -->
+  <!-- Bottom-left control: macOS Sliders Circle (with quick menu + Shield stats) vs Windows/Linux Brand Footer -->
   {#if isMac}
     <div class="bottom-left-wrap">
       {#if menuOpen}
@@ -754,10 +774,10 @@
         class="circle-glass mac-bottom-circle"
         onclick={(e) => {
           e.stopPropagation();
-          ramPopoverOpen = false;
+          statusPopoverOpen = false;
           menuOpen = !menuOpen;
         }}
-        title="Kontrol Cepat, Shield & RAM Saver"
+        title="Kontrol Cepat & Privacy Shield"
         aria-label="Kontrol Cepat SantWeb"
       >
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
@@ -774,21 +794,21 @@
         <circle cx="12" cy="12" r="5.5" fill="currentColor" fill-opacity="0.92" />
         <ellipse cx="12" cy="12" rx="10" ry="3.4" transform="rotate(-24 12 12)" stroke="currentColor" stroke-width="1.6" />
       </svg>
-      <span>Fast. Minimal. Yours.</span>
+      <span>Tenang. Hemat Kuota. Transparan.</span>
     </div>
   {/if}
 
-  <!-- Bottom-right control: macOS Customize Pill vs Windows Light/Dark Pill vs Linux RAM Circle -->
+  <!-- Bottom-right control: macOS Customize Pill vs Windows Light/Dark Pill vs Linux Status Circle -->
   <div class="bottom-right-wrap">
-    {#if ramPopoverOpen && !isMac}
+    {#if statusPopoverOpen && !isMac}
       <div
         class="glass-popover ram-popover"
         role="dialog"
-        aria-label="Status RAM Saver & Tema"
+        aria-label="Status Privacy Shield & Tema"
         tabindex="-1"
         onclick={(e) => e.stopPropagation()}
         onkeydown={(e) => {
-          if (e.key === "Escape") ramPopoverOpen = false;
+          if (e.key === "Escape") statusPopoverOpen = false;
         }}
       >
         <div class="ram-head">
@@ -809,7 +829,7 @@
             class="ram-btn"
             onclick={() => {
               onToggleTheme();
-              ramPopoverOpen = false;
+              statusPopoverOpen = false;
             }}
           >
             Ganti Tema ({theme})
@@ -843,10 +863,10 @@
         onclick={(e) => {
           e.stopPropagation();
           menuOpen = false;
-          ramPopoverOpen = !ramPopoverOpen;
+          statusPopoverOpen = !statusPopoverOpen;
         }}
-        title="Ganti Mode & Status RAM Saver"
-        aria-label="Mode Tema dan Status RAM"
+        title="Ganti Mode & Status Privacy Shield"
+        aria-label="Mode Tema dan Status Shield"
       >
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
           <circle cx="12" cy="12" r="4" />
@@ -854,7 +874,7 @@
         </svg>
         <span>{isLightLike ? "Light Mode" : "Dark Mode"}</span>
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d={ramPopoverOpen ? "m18 15-6-6-6 6" : "m6 9 6 6 6-6"} />
+          <path d={statusPopoverOpen ? "m18 15-6-6-6 6" : "m6 9 6 6 6-6"} />
         </svg>
       </button>
     {:else}
@@ -864,13 +884,13 @@
         onclick={(e) => {
           e.stopPropagation();
           menuOpen = false;
-          ramPopoverOpen = !ramPopoverOpen;
+          statusPopoverOpen = !statusPopoverOpen;
         }}
-        title="Status RAM Saver & Tab"
-        aria-label="Status RAM Saver"
+        title="Status Privacy Shield & Tab"
+        aria-label="Status Privacy Shield"
       >
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d={ramPopoverOpen ? "m6 9 6 6 6-6" : "m18 15-6-6-6 6"} />
+          <path d={statusPopoverOpen ? "m6 9 6 6 6-6" : "m18 15-6-6-6 6"} />
         </svg>
       </button>
     {/if}
@@ -1693,5 +1713,31 @@
 
   .ram-btn:hover {
     background: var(--surface-hover);
+  }
+
+  .news-optin {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 6px 4px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+
+  .optin-btn {
+    align-self: flex-start;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.34);
+    background: rgba(255, 255, 255, 0.2);
+    color: var(--text);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .optin-btn:hover {
+    background: rgba(255, 255, 255, 0.32);
   }
 </style>

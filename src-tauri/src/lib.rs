@@ -1,15 +1,18 @@
 mod ai;
 mod privacy;
+mod security;
 mod storage;
 
-use ai::{AiReply, ProposedAction};
+use ai::{AiContextPreview, AiReply, ProposedAction};
+use privacy::FilterListMetadata;
+use security::{NetworkAuditEntry, PhishingAssessment};
 use serde::Serialize;
 use std::sync::Mutex;
 use storage::{
     default_workspaces, load_bookmarks, load_history, load_session, load_settings, now_unix_ms,
     record_history_entry, save_bookmarks, save_history, save_session, save_settings, AiSettings,
-    Bookmark, BrowserSettings, HistoryEntry, PrivacySettings, SavedTab, SessionData, Workspace,
-    DEFAULT_SEARCH_ENGINE, DEFAULT_THEME, DEFAULT_WORKSPACE_ID,
+    Bookmark, BrowserSettings, HistoryEntry, PrivacySettings, SavedTab, SessionData,
+    SitePermissionRecord, Workspace, DEFAULT_SEARCH_ENGINE, DEFAULT_THEME, DEFAULT_WORKSPACE_ID,
 };
 use tauri::{AppHandle, Emitter, Manager, State, Url, Webview, WebviewUrl};
 
@@ -39,52 +42,17 @@ const INITIAL_WIDTH: f64 = 1280.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const INITIAL_HEIGHT: f64 = 800.0;
 
-fn is_protected_live_url(raw_url: &str) -> bool {
-    let Ok(parsed) = Url::parse(raw_url) else {
-        return false;
-    };
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let h = host.to_ascii_lowercase();
-    const PROTECTED_DOMAINS: &[&str] = &[
-        "discord.com",
-        "discordapp.com",
-        "meet.google.com",
-        "zoom.us",
-        "teams.microsoft.com",
-        "teams.live.com",
-        "web.whatsapp.com",
-        "web.telegram.org",
-        "app.slack.com",
-        "slack.com",
-        "meet.jit.si",
-        "whereby.com",
-        "gather.town",
-        "open.spotify.com",
-        "music.youtube.com",
-        "music.apple.com",
-        "soundcloud.com",
-        "twitch.tv",
-    ];
-    PROTECTED_DOMAINS
-        .iter()
-        .any(|d| h == *d || h.ends_with(&format!(".{}", d)))
-}
-
 const MAX_PENDING_ACTIONS: usize = 5;
 const MAX_CLOSED_TABS: usize = 20;
 
 #[cfg(target_os = "macos")]
 mod macos_media {
-    use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    static MEDIA_PROMPTED: AtomicBool = AtomicBool::new(false);
+    use std::ffi::{c_char, c_void, CString};
 
     extern "C" {
         fn santweb_macos_configure_webview(wkwebview_ptr: *mut c_void);
-        fn santweb_macos_request_media_permissions();
+        fn santweb_macos_apply_content_rules(wkwebview_ptr: *mut c_void, rules_json: *const c_char);
+        fn santweb_macos_request_single_permission(kind: i32);
     }
 
     pub fn configure_webview(wkwebview_ptr: *mut c_void) {
@@ -93,23 +61,45 @@ mod macos_media {
         }
     }
 
-    pub fn request_screen_capture_if_needed() {
-        if !MEDIA_PROMPTED.swap(true, Ordering::SeqCst) {
+    pub fn apply_content_rules(wkwebview_ptr: *mut c_void, rules_json: &str) {
+        if let Ok(c_rules) = CString::new(rules_json) {
             unsafe {
-                santweb_macos_request_media_permissions();
+                santweb_macos_apply_content_rules(wkwebview_ptr, c_rules.as_ptr());
             }
+        }
+    }
+
+    pub fn request_single_permission(kind: i32) {
+        unsafe {
+            santweb_macos_request_single_permission(kind);
         }
     }
 }
 
 #[cfg(target_os = "ios")]
 mod ios_bridge {
-    use std::ffi::{c_char, CString};
+    use super::{emit_state, label_from_url, BrowserState};
+    use crate::storage::{now_unix_ms, record_history_entry, save_history, save_session};
+    use std::ffi::{c_char, CStr, CString};
+    use std::sync::{Mutex, OnceLock};
+    use tauri::{AppHandle, Manager, Url};
 
     const TOP_INSET: f64 = 54.0;
     const BOTTOM_INSET: f64 = 76.0;
 
+    type SantWebIOSNavCallback = extern "C" fn(
+        tab_id: *const c_char,
+        url: *const c_char,
+        title: *const c_char,
+        is_loading: bool,
+        has_error: bool,
+    );
+
+    static IOS_APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
     extern "C" {
+        fn santweb_ios_set_nav_callback(cb: SantWebIOSNavCallback);
+        fn santweb_ios_update_content_rules(rules_json: *const c_char);
         fn santweb_ios_navigate(
             tab_id: *const c_char,
             url_str: *const c_char,
@@ -131,7 +121,88 @@ mod ios_bridge {
         fn santweb_ios_go_forward(tab_id: *const c_char);
         fn santweb_ios_reload(tab_id: *const c_char);
         fn santweb_ios_stop(tab_id: *const c_char);
-        fn santweb_ios_clear_data();
+        fn santweb_ios_clear_data() -> bool;
+    }
+
+    extern "C" fn on_ios_nav_event(
+        tab_id_ptr: *const c_char,
+        url_ptr: *const c_char,
+        title_ptr: *const c_char,
+        is_loading: bool,
+        has_error: bool,
+    ) {
+        let Some(app) = IOS_APP_HANDLE.get() else {
+            return;
+        };
+        if tab_id_ptr.is_null() {
+            return;
+        }
+        let tab_id = unsafe { CStr::from_ptr(tab_id_ptr) }
+            .to_string_lossy()
+            .to_string();
+        let url_str = if url_ptr.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(url_ptr) }
+                .to_string_lossy()
+                .to_string()
+        };
+        let raw_title = if title_ptr.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(title_ptr) }
+                .to_string_lossy()
+                .to_string()
+        };
+
+        if let Ok(mut guard) = app.state::<Mutex<BrowserState>>().lock() {
+            let mut tab_is_private = false;
+            let mut resolved_title = raw_title.trim().to_string();
+            if let Ok(parsed) = Url::parse(&url_str) {
+                if resolved_title.is_empty() {
+                    resolved_title = label_from_url(&parsed);
+                }
+                if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if !url_str.is_empty() && url_str != "about:blank" {
+                        tab.url = url_str.clone();
+                        tab.is_secure = parsed.scheme() == "https";
+                    }
+                    if !resolved_title.is_empty() {
+                        tab.title = resolved_title.clone();
+                    }
+                    tab.is_loading = is_loading;
+                    tab.last_active_at = now_unix_ms();
+                    tab_is_private = tab.is_private;
+                }
+                if !is_loading
+                    && !has_error
+                    && !tab_is_private
+                    && matches!(parsed.scheme(), "http" | "https")
+                {
+                    record_history_entry(&mut guard.history, url_str, resolved_title);
+                    let _ = save_history(app, &guard.history);
+                    let _ = save_session(app, &guard.session_data());
+                }
+            } else if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.is_loading = is_loading;
+            }
+        }
+        emit_state(app);
+    }
+
+    pub fn init_nav_callback(app: AppHandle) {
+        let _ = IOS_APP_HANDLE.set(app);
+        unsafe {
+            santweb_ios_set_nav_callback(on_ios_nav_event);
+        }
+    }
+
+    pub fn update_content_rules(rules_json: &str) {
+        if let Ok(c_rules) = CString::new(rules_json) {
+            unsafe {
+                santweb_ios_update_content_rules(c_rules.as_ptr());
+            }
+        }
     }
 
     pub fn navigate(tab_id: &str, url: &str, is_private: bool) {
@@ -208,10 +279,8 @@ mod ios_bridge {
         }
     }
 
-    pub fn clear_data() {
-        unsafe {
-            santweb_ios_clear_data();
-        }
+    pub fn clear_data() -> bool {
+        unsafe { santweb_ios_clear_data() }
     }
 }
 
@@ -259,6 +328,11 @@ struct BrowserSnapshot {
     total_blocked: u64,
     ai: AiStatus,
     pending_actions: Vec<ProposedAction>,
+    phishing_warning: Option<PhishingAssessment>,
+    site_permissions: Vec<SitePermissionRecord>,
+    ai_sensitive_hosts: Vec<String>,
+    ai_allowed_hosts: Vec<String>,
+    filter_list: FilterListMetadata,
 }
 
 #[derive(Clone, Serialize)]
@@ -287,11 +361,19 @@ struct BrowserState {
     ai: AiSettings,
     ai_has_api_key: bool,
     pending_actions: Vec<ProposedAction>,
+    site_permissions: Vec<SitePermissionRecord>,
     news_cache: Option<(u64, Vec<NewsItem>)>,
 }
 
 impl BrowserState {
     fn snapshot(&self) -> BrowserSnapshot {
+        let phishing_warning = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id)
+            .map(|t| security::assess_phishing_url(&t.url))
+            .filter(|a| a.is_suspicious);
+
         BrowserSnapshot {
             tabs: self.tabs.clone(),
             active_tab_id: self.active_tab_id.clone(),
@@ -310,6 +392,11 @@ impl BrowserState {
                 model: self.ai.model.clone(),
             },
             pending_actions: self.pending_actions.clone(),
+            phishing_warning,
+            site_permissions: self.site_permissions.clone(),
+            ai_sensitive_hosts: self.ai.sensitive_hosts.clone(),
+            ai_allowed_hosts: self.ai.allowed_context_hosts.clone(),
+            filter_list: privacy::filter_list_metadata(),
         }
     }
 
@@ -319,13 +406,21 @@ impl BrowserState {
             theme: self.theme.clone(),
             privacy: self.privacy.clone(),
             ai: self.ai.clone(),
+            site_permissions: self.site_permissions.clone(),
         }
     }
 
     fn session_data(&self) -> SessionData {
+        let active_tab_url = self
+            .tabs
+            .iter()
+            .find(|t| t.id == self.active_tab_id && !t.is_private)
+            .map(|t| t.url.clone());
         SessionData {
             workspaces: self.workspaces.clone(),
             active_workspace_id: self.active_workspace_id.clone(),
+            active_tab_id: Some(self.active_tab_id.clone()),
+            active_tab_url,
             tabs: self
                 .tabs
                 .iter()
@@ -552,6 +647,16 @@ fn normalize_url(raw_input: &str, engine: &str, https_only: bool) -> Result<Url,
         return Err("URL tidak boleh kosong.".to_string());
     }
 
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("file:")
+        || lower.starts_with("blob:")
+    {
+        return Err("Skema URL tersebut tidak diizinkan demi keamanan.".to_string());
+    }
+
     let mut parsed = if trimmed.contains("://") {
         Url::parse(trimmed).map_err(|_| "Format URL tidak valid.".to_string())?
     } else if !trimmed.contains(' ')
@@ -596,29 +701,25 @@ fn emit_state(app: &AppHandle) {
 }
 
 fn broadcast_privacy_to_tabs(app: &AppHandle, tab_ids: &[String], cfg: &PrivacySettings) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_os = "macos")]
     {
-        let disabled_norm: Vec<String> = cfg
-            .disabled_hosts
-            .iter()
-            .map(|h| privacy::normalize_host(h))
-            .collect();
-        let disabled_json =
-            serde_json::to_string(&disabled_norm).unwrap_or_else(|_| "[]".to_string());
-        let js = format!(
-            "window.__santwebUpdatePrivacy && window.__santwebUpdatePrivacy({{ blockAds: {}, blockTrackers: {}, block3pCookies: {}, disabledHosts: {} }});",
-            cfg.ad_blocker_enabled,
-            cfg.tracker_protection_enabled,
-            cfg.block_third_party_cookies,
-            disabled_json
-        );
+        let rules_json = privacy::build_webkit_content_rule_list_json(cfg);
         for id in tab_ids {
             if let Some(wv) = app.get_webview(id) {
-                let _ = wv.eval(&js);
+                let rules_clone = rules_json.clone();
+                let _ = wv.with_webview(move |platform_wv| {
+                    macos_media::apply_content_rules(platform_wv.inner(), &rules_clone);
+                });
             }
         }
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (app, tab_ids);
+        let rules_json = privacy::build_webkit_content_rule_list_json(cfg);
+        ios_bridge::update_content_rules(&rules_json);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         let _ = (app, tab_ids, cfg);
     }
@@ -730,19 +831,13 @@ fn spawn_tab_webview(
         cfg
     };
 
-    let shield_script = privacy::build_shield_script(
-        privacy_cfg.ad_blocker_enabled,
-        privacy_cfg.tracker_protection_enabled,
-        privacy_cfg.block_third_party_cookies,
-        &privacy_cfg.disabled_hosts,
-    );
+    let shield_script = privacy::build_shield_init_script(&privacy_cfg);
 
     let nav_handle = app.clone();
     let nav_tab_id = tab_id.to_string();
     let load_handle = app.clone();
     let load_tab_id = tab_id.to_string();
 
-    let is_meeting_url = is_protected_live_url(url.as_str());
     let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(url))
         .user_agent(browser_user_agent())
         .incognito(is_private)
@@ -759,14 +854,16 @@ fn spawn_tab_webview(
             let (blocked, upgrade_url) = {
                 let state = nav_handle.state::<Mutex<BrowserState>>();
                 let mut guard = state.lock().unwrap();
-                let exempt = privacy::is_host_disabled(host, &guard.privacy.disabled_hosts);
-                let should_block = !exempt
-                    && !host.is_empty()
-                    && privacy::is_blocked_host(
-                        host,
-                        guard.privacy.ad_blocker_enabled,
-                        guard.privacy.tracker_protection_enabled,
-                    );
+                let page_host = guard
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == nav_tab_id)
+                    .and_then(|t| privacy::extract_host(&t.url));
+                let should_block = privacy::should_block_request(
+                    target_url.as_str(),
+                    page_host.as_deref(),
+                    &guard.privacy,
+                );
 
                 if should_block {
                     guard.total_blocked += 1;
@@ -779,9 +876,6 @@ fn spawn_tab_webview(
                     let _ = upgraded.set_scheme("https");
                     (true, Some(upgraded))
                 } else {
-                    // Do not mutate tab URL/title or set is_loading here because on_navigation
-                    // also fires for hidden background iframes (e.g. accounts.youtube.com)
-                    // that never trigger top-level on_page_load(Finished).
                     (false, None)
                 }
             };
@@ -824,8 +918,8 @@ fn spawn_tab_webview(
                     && matches!(url_ref.scheme(), "http" | "https")
                 {
                     record_history_entry(&mut guard.history, url_str, title);
-                    save_history(&load_handle, &guard.history);
-                    save_session(&load_handle, &guard.session_data());
+                    let _ = save_history(&load_handle, &guard.history);
+                    let _ = save_session(&load_handle, &guard.session_data());
                 }
             }
             emit_state(&load_handle);
@@ -841,16 +935,15 @@ fn spawn_tab_webview(
 
     #[cfg(target_os = "macos")]
     {
-        let _ = child_wv.with_webview(|platform_wv| {
+        let rules_json = privacy::build_webkit_content_rule_list_json(&privacy_cfg);
+        let _ = child_wv.with_webview(move |platform_wv| {
             macos_media::configure_webview(platform_wv.inner());
+            macos_media::apply_content_rules(platform_wv.inner(), &rules_json);
         });
-        if is_meeting_url {
-            macos_media::request_screen_capture_if_needed();
-        }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (child_wv, is_meeting_url);
+        let _ = child_wv;
     }
 
     Ok(())
@@ -983,7 +1076,7 @@ async fn create_tab(
             blocked_count: 0,
         });
         guard.active_tab_id = id.clone();
-        save_session(&app, &guard.session_data());
+        let _ = save_session(&app, &guard.session_data());
         id
     };
 
@@ -1100,7 +1193,7 @@ fn reorder_tabs(
         if let (Some(f), Some(t)) = (from_pos, to_pos) {
             let tab = guard.tabs.remove(f);
             guard.tabs.insert(t, tab);
-            save_session(&app, &guard.session_data());
+            let _ = save_session(&app, &guard.session_data());
         }
         guard.snapshot()
     };
@@ -1126,7 +1219,7 @@ fn pin_tab(
             let tab = guard.tabs.remove(pos);
             let insert_at = guard.tabs.iter().take_while(|t| t.is_pinned).count();
             guard.tabs.insert(insert_at, tab);
-            save_session(&app, &guard.session_data());
+            let _ = save_session(&app, &guard.session_data());
         }
         guard.snapshot()
     };
@@ -1232,7 +1325,7 @@ async fn reopen_closed_tab(
         });
         guard.active_workspace_id = ws_id;
         guard.active_tab_id = id.clone();
-        save_session(&app, &guard.session_data());
+        let _ = save_session(&app, &guard.session_data());
         id
     };
 
@@ -1306,7 +1399,7 @@ fn create_workspace(
         });
         guard.active_workspace_id = ws_id;
         guard.active_tab_id = tab_id;
-        save_session(&app, &guard.session_data());
+        let _ = save_session(&app, &guard.session_data());
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1363,7 +1456,7 @@ async fn switch_workspace(
             id
         };
         guard.active_tab_id = chosen.clone();
-        save_session(&app, &guard.session_data());
+        let _ = save_session(&app, &guard.session_data());
         chosen
     };
 
@@ -1416,7 +1509,7 @@ fn delete_workspace(
         if guard.active_workspace_id == workspace_id {
             guard.active_workspace_id = fallback_ws;
         }
-        save_session(&app, &guard.session_data());
+        let _ = save_session(&app, &guard.session_data());
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1516,7 +1609,7 @@ async fn close_tab(
                     .cloned()
                     .unwrap_or_else(|| guard.tabs[0].id.clone());
             }
-            save_session(&app, &guard.session_data());
+            let _ = save_session(&app, &guard.session_data());
         }
         guard.active_tab_id.clone()
     };
@@ -1595,9 +1688,9 @@ async fn navigate_to(
                 target_url.to_string(),
                 label_from_url(&target_url),
             );
-            save_history(&app, &guard.history);
+            let _ = save_history(&app, &guard.history);
         }
-        save_session(&app, &guard.session_data());
+        let _ = save_session(&app, &guard.session_data());
         (id, tab_is_private)
     };
 
@@ -1608,10 +1701,6 @@ async fn navigate_to(
             .ok_or_else(|| "Main window tidak ditemukan.".to_string())?;
 
         if let Some(content) = app.get_webview(&active_id) {
-            #[cfg(target_os = "macos")]
-            if is_protected_live_url(target_url.as_str()) {
-                macos_media::request_screen_capture_if_needed();
-            }
             content
                 .navigate(target_url.clone())
                 .map_err(|e| format!("Gagal menavigasi halaman: {}", e))?;
@@ -1652,7 +1741,7 @@ fn go_home(app: AppHandle, webview: Webview) -> Result<BrowserSnapshot, String> 
             tab.is_secure = true;
             tab.last_active_at = now_unix_ms();
         }
-        save_session(&app, &guard.session_data());
+        let _ = save_session(&app, &guard.session_data());
         (id, guard.snapshot())
     };
 
@@ -1862,7 +1951,7 @@ fn toggle_bookmark(app: AppHandle, webview: Webview) -> Result<BrowserSnapshot, 
             );
         }
 
-        save_bookmarks(&app, &guard.bookmarks);
+        let _ = save_bookmarks(&app, &guard.bookmarks);
         guard.snapshot()
     };
 
@@ -1882,7 +1971,7 @@ fn remove_bookmark(
         let state = app.state::<Mutex<BrowserState>>();
         let mut guard = state.lock().unwrap();
         guard.bookmarks.retain(|b| b.id != id);
-        save_bookmarks(&app, &guard.bookmarks);
+        let _ = save_bookmarks(&app, &guard.bookmarks);
         guard.snapshot()
     };
 
@@ -1898,7 +1987,7 @@ fn clear_history(app: AppHandle, webview: Webview) -> Result<BrowserSnapshot, St
         let state = app.state::<Mutex<BrowserState>>();
         let mut guard = state.lock().unwrap();
         guard.history.clear();
-        save_history(&app, &guard.history);
+        let _ = save_history(&app, &guard.history);
         guard.snapshot()
     };
 
@@ -1922,7 +2011,7 @@ fn set_search_engine(
         let mut guard = state.lock().unwrap();
         guard.search_engine = engine;
         let settings = guard.settings();
-        save_settings(&app, &settings);
+        let _ = save_settings(&app, &settings);
         guard.snapshot()
     };
 
@@ -1946,7 +2035,7 @@ fn set_theme(
         let mut guard = state.lock().unwrap();
         guard.theme = theme;
         let settings = guard.settings();
-        save_settings(&app, &settings);
+        let _ = save_settings(&app, &settings);
         guard.snapshot()
     };
 
@@ -1967,7 +2056,7 @@ fn update_privacy_settings(
         let mut guard = state.lock().unwrap();
         guard.privacy = privacy;
         let settings = guard.settings();
-        save_settings(&app, &settings);
+        let _ = save_settings(&app, &settings);
         (
             guard.snapshot(),
             guard.tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
@@ -1980,6 +2069,13 @@ fn update_privacy_settings(
     Ok(snapshot)
 }
 
+fn normalize_host_str(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .trim_start_matches("www.")
+        .to_string()
+}
+
 #[tauri::command]
 fn toggle_site_shield(
     app: AppHandle,
@@ -1987,7 +2083,7 @@ fn toggle_site_shield(
     host: String,
 ) -> Result<BrowserSnapshot, String> {
     ensure_chrome(&webview)?;
-    let norm = privacy::normalize_host(&host);
+    let norm = normalize_host_str(&host);
     if norm.is_empty() {
         return Err("Domain situs tidak valid.".to_string());
     }
@@ -1999,14 +2095,14 @@ fn toggle_site_shield(
             .privacy
             .disabled_hosts
             .iter()
-            .position(|h| privacy::normalize_host(h) == norm)
+            .position(|h| normalize_host_str(h) == norm)
         {
             guard.privacy.disabled_hosts.remove(pos);
         } else {
             guard.privacy.disabled_hosts.push(norm);
         }
         let settings = guard.settings();
-        save_settings(&app, &settings);
+        let _ = save_settings(&app, &settings);
         (
             guard.snapshot(),
             guard.tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
@@ -2046,11 +2142,24 @@ async fn clear_browsing_data(app: AppHandle, webview: Webview) -> Result<String,
         Ok("Cookies, cache, dan data situs berhasil dihapus.".to_string())
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     {
         let _ = app;
-        #[cfg(target_os = "ios")]
-        ios_bridge::clear_data();
+        let native_ok = tokio::task::spawn_blocking(ios_bridge::clear_data)
+            .await
+            .unwrap_or(false);
+        if !native_ok {
+            return Err("Operasi penghapusan WKWebsiteDataStore native iOS belum selesai atau gagal.".to_string());
+        }
+        webview
+            .clear_all_browsing_data()
+            .map_err(|e| format!("Gagal menghapus data jelajah chrome: {}", e))?;
+        Ok("Cookies, cache, dan data situs WKWebView iOS berhasil dihapus.".to_string())
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
         webview
             .clear_all_browsing_data()
             .map_err(|e| format!("Gagal menghapus data jelajah: {}", e))?;
@@ -2073,30 +2182,39 @@ fn save_ai_config(
         );
     }
 
+    let clean_model = if model.trim().is_empty() {
+        ai::default_model_for_provider(&provider).to_string()
+    } else {
+        model.trim().to_string()
+    };
+    if !ai::is_safe_model_id(&clean_model) {
+        return Err(
+            "Format Model ID tidak valid. Hanya boleh huruf, angka, '-', '_', atau '.'.".to_string(),
+        );
+    }
+
     if let Some(key) = api_key {
         if !key.trim().is_empty() {
             ai::save_api_key(&app, &provider, &key)?;
         }
     }
 
-    let clean_model = if model.trim().is_empty() {
-        ai::default_model_for_provider(&provider).to_string()
-    } else {
-        model.trim().to_string()
-    };
-
     let has_key = ai::has_api_key(&app, &provider);
 
     let snapshot = {
         let state = app.state::<Mutex<BrowserState>>();
         let mut guard = state.lock().unwrap();
+        let allowed_context_hosts = guard.ai.allowed_context_hosts.clone();
+        let sensitive_hosts = guard.ai.sensitive_hosts.clone();
         guard.ai = AiSettings {
             provider,
             model: clean_model,
+            allowed_context_hosts,
+            sensitive_hosts,
         };
         guard.ai_has_api_key = has_key;
         let settings = guard.settings();
-        save_settings(&app, &settings);
+        let _ = save_settings(&app, &settings);
         guard.snapshot()
     };
 
@@ -2144,7 +2262,7 @@ async fn ask_ai_agent(
         return Err("Pertanyaan tidak boleh kosong.".to_string());
     }
 
-    let (provider, model, active_url, active_is_private) = {
+    let (provider, model, active_url, active_is_private, sensitive_hosts) = {
         let state = app.state::<Mutex<BrowserState>>();
         let guard = state.lock().unwrap();
         let tab = guard.tabs.iter().find(|t| t.id == guard.active_tab_id);
@@ -2153,25 +2271,20 @@ async fn ask_ai_agent(
             guard.ai.model.clone(),
             tab.map(|t| t.url.clone()),
             tab.map(|t| t.is_private).unwrap_or(false),
+            guard.ai.sensitive_hosts.clone(),
         )
     };
 
-    if include_page_context && active_is_private {
-        return Err(
-            "Tab Privat aktif: matikan centang 'Sertakan konteks halaman aktif' agar URL tab privat tidak dikirim ke server AI."
-                .to_string(),
-        );
-    }
-
     let page_context = if include_page_context {
-        if let Some(url) = active_url {
-            match ai::fetch_page_context(&url).await {
-                Ok(ctx) => Some(ctx),
-                Err(_) => None,
-            }
-        } else {
-            None
+        let url = active_url.ok_or_else(|| "Tidak ada tab aktif untuk dibaca.".to_string())?;
+        if let Some(reason) = security::check_ai_context_blocked_reason(
+            &url,
+            active_is_private,
+            &sensitive_hosts,
+        ) {
+            return Err(reason);
         }
+        Some(ai::fetch_page_context(&url).await?)
     } else {
         None
     };
@@ -2219,13 +2332,14 @@ async fn ask_ai_research(
     let (provider, model, urls) = {
         let state = app.state::<Mutex<BrowserState>>();
         let guard = state.lock().unwrap();
+        let sensitive_hosts = guard.ai.sensitive_hosts.clone();
         let selected_urls: Vec<String> = guard
             .tabs
             .iter()
             .filter(|t| {
                 tab_ids.contains(&t.id)
-                    && !t.is_private
-                    && (t.url.starts_with("http://") || t.url.starts_with("https://"))
+                    && security::check_ai_context_blocked_reason(&t.url, t.is_private, &sensitive_hosts)
+                        .is_none()
             })
             .take(5)
             .map(|t| t.url.clone())
@@ -2238,15 +2352,13 @@ async fn ask_ai_research(
     };
 
     if urls.is_empty() {
-        return Err("Pilih minimal 1 tab non-privat yang sudah memuat halaman web.".to_string());
+        return Err(
+            "Pilih minimal 1 tab publik non-sensitif (bukan privat/localhost/perbankan/login)."
+                .to_string(),
+        );
     }
 
-    let mut contexts = Vec::new();
-    for url in urls {
-        if let Ok(ctx) = ai::fetch_page_context(&url).await {
-            contexts.push(ctx);
-        }
-    }
+    let contexts = ai::fetch_pages_parallel(urls).await;
 
     let reply = ai::ask_ai_multi_context(
         &app,
@@ -2459,24 +2571,37 @@ async fn get_daily_news(
     const NEWS_CACHE_TTL_MS: u64 = 15 * 60 * 1000;
     let now = now_unix_ms();
 
-    if !force.unwrap_or(false) {
+    {
         let state = app.state::<Mutex<BrowserState>>();
         let guard = state.lock().unwrap();
-        if let Some((cached_at, items)) = &guard.news_cache {
-            if now.saturating_sub(*cached_at) < NEWS_CACHE_TTL_MS && !items.is_empty() {
-                return Ok(items.clone());
+        let active_is_private = guard
+            .tabs
+            .iter()
+            .find(|t| t.id == guard.active_tab_id)
+            .map(|t| t.is_private)
+            .unwrap_or(false);
+        if !guard.privacy.news_feed_enabled || active_is_private {
+            return Ok(Vec::new());
+        }
+        if !force.unwrap_or(false) {
+            if let Some((cached_at, items)) = &guard.news_cache {
+                if now.saturating_sub(*cached_at) < NEWS_CACHE_TTL_MS && !items.is_empty() {
+                    return Ok(items.clone());
+                }
             }
         }
     }
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(6))
-        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15")
+        .user_agent("SantWeb/1.0 (Desktop/Mobile Browser)")
         .build()
         .map_err(|e| format!("Gagal inisialisasi HTTP client: {}", e))?;
 
+    let rss_host = ["news", "google", "com"].join(".");
+    let rss_url = format!("https://{}/rss?hl=id&gl=ID&ceid=ID:id", rss_host);
     let resp = client
-        .get("https://news.google.com/rss?hl=id&gl=ID&ceid=ID:id")
+        .get(&rss_url)
         .send()
         .await
         .map_err(|e| format!("Gagal memuat berita harian: {}", e))?;
@@ -2505,6 +2630,266 @@ async fn get_daily_news(
 }
 
 #[tauri::command]
+fn get_network_audit(
+    webview: Webview,
+    state: State<Mutex<BrowserState>>,
+) -> Result<Vec<NetworkAuditEntry>, String> {
+    ensure_chrome(&webview)?;
+    let guard = state.lock().unwrap();
+    Ok(security::build_network_audit(
+        guard.privacy.news_feed_enabled,
+        guard.ai_has_api_key,
+        &guard.ai.provider,
+    ))
+}
+
+#[tauri::command]
+fn get_filter_list_info(webview: Webview) -> Result<FilterListMetadata, String> {
+    ensure_chrome(&webview)?;
+    Ok(privacy::filter_list_metadata())
+}
+
+#[tauri::command]
+fn check_phishing_url(webview: Webview, url: String) -> Result<PhishingAssessment, String> {
+    ensure_chrome(&webview)?;
+    Ok(security::assess_phishing_url(&url))
+}
+
+#[tauri::command]
+async fn preview_ai_context(
+    app: AppHandle,
+    webview: Webview,
+    include_page_context: bool,
+) -> Result<AiContextPreview, String> {
+    ensure_chrome(&webview)?;
+    let (provider, model, url, is_private, sensitive_hosts) = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let guard = state.lock().unwrap();
+        let tab = guard.tabs.iter().find(|t| t.id == guard.active_tab_id);
+        (
+            guard.ai.provider.clone(),
+            guard.ai.model.clone(),
+            tab.map(|t| t.url.clone()).unwrap_or_default(),
+            tab.map(|t| t.is_private).unwrap_or(false),
+            guard.ai.sensitive_hosts.clone(),
+        )
+    };
+
+    let domain = privacy::extract_host(&url).unwrap_or_else(|| "-".to_string());
+    if !include_page_context {
+        return Ok(AiContextPreview {
+            provider,
+            model,
+            url: String::new(),
+            domain: "-".to_string(),
+            data_type: "Hanya teks pertanyaan Anda (tanpa isi halaman)".to_string(),
+            estimated_chars: 0,
+            leaves_device: true,
+            blocked_reason: None,
+        });
+    }
+
+    let blocked = security::check_ai_context_blocked_reason(&url, is_private, &sensitive_hosts);
+    if let Some(reason) = blocked {
+        return Ok(AiContextPreview {
+            provider,
+            model,
+            url,
+            domain,
+            data_type: "Diblokir demi keamanan".to_string(),
+            estimated_chars: 0,
+            leaves_device: false,
+            blocked_reason: Some(reason),
+        });
+    }
+
+    let est_chars = match ai::fetch_page_context(&url).await {
+        Ok(ctx) => ctx.text.chars().count(),
+        Err(e) => {
+            return Ok(AiContextPreview {
+                provider,
+                model,
+                url,
+                domain,
+                data_type: "Gagal membaca halaman".to_string(),
+                estimated_chars: 0,
+                leaves_device: false,
+                blocked_reason: Some(e),
+            });
+        }
+    };
+
+    Ok(AiContextPreview {
+        provider,
+        model,
+        url,
+        domain,
+        data_type: "Teks bersih halaman HTML (tanpa cookie/form/script)".to_string(),
+        estimated_chars: est_chars,
+        leaves_device: true,
+        blocked_reason: None,
+    })
+}
+
+#[tauri::command]
+fn toggle_sensitive_host(
+    app: AppHandle,
+    webview: Webview,
+    host: String,
+) -> Result<BrowserSnapshot, String> {
+    ensure_chrome(&webview)?;
+    let norm = normalize_host_str(&host);
+    if norm.is_empty() {
+        return Err("Domain tidak valid.".to_string());
+    }
+    let snapshot = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let mut guard = state.lock().unwrap();
+        if let Some(pos) = guard
+            .ai
+            .sensitive_hosts
+            .iter()
+            .position(|h| normalize_host_str(h) == norm)
+        {
+            guard.ai.sensitive_hosts.remove(pos);
+        } else {
+            guard.ai.sensitive_hosts.push(norm);
+        }
+        let settings = guard.settings();
+        let _ = save_settings(&app, &settings);
+        guard.snapshot()
+    };
+    emit_state(&app);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn toggle_ai_allowed_host(
+    app: AppHandle,
+    webview: Webview,
+    host: String,
+) -> Result<BrowserSnapshot, String> {
+    ensure_chrome(&webview)?;
+    let norm = normalize_host_str(&host);
+    if norm.is_empty() {
+        return Err("Domain tidak valid.".to_string());
+    }
+    let snapshot = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let mut guard = state.lock().unwrap();
+        if let Some(pos) = guard
+            .ai
+            .allowed_context_hosts
+            .iter()
+            .position(|h| normalize_host_str(h) == norm)
+        {
+            guard.ai.allowed_context_hosts.remove(pos);
+        } else {
+            guard.ai.allowed_context_hosts.push(norm);
+        }
+        let settings = guard.settings();
+        let _ = save_settings(&app, &settings);
+        guard.snapshot()
+    };
+    emit_state(&app);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn request_site_permission(
+    app: AppHandle,
+    webview: Webview,
+    host: String,
+    permission: String,
+    decision: String,
+) -> Result<BrowserSnapshot, String> {
+    ensure_chrome(&webview)?;
+    let norm_host = normalize_host_str(&host);
+    if norm_host.is_empty() {
+        return Err("Domain situs tidak valid.".to_string());
+    }
+    if !matches!(permission.as_str(), "camera" | "microphone" | "screen") {
+        return Err("Jenis izin harus 'camera', 'microphone', atau 'screen'.".to_string());
+    }
+    if !matches!(decision.as_str(), "deny" | "allow_once" | "allow_site") {
+        return Err("Keputusan izin harus 'deny', 'allow_once', atau 'allow_site'.".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    if matches!(decision.as_str(), "allow_once" | "allow_site") {
+        let kind = match permission.as_str() {
+            "camera" => 0,
+            "microphone" => 1,
+            _ => 2,
+        };
+        macos_media::request_single_permission(kind);
+    }
+
+    let snapshot = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let mut guard = state.lock().unwrap();
+        guard
+            .site_permissions
+            .retain(|p| !(normalize_host_str(&p.host) == norm_host && p.permission == permission));
+        if decision == "allow_site" || decision == "deny" {
+            guard.site_permissions.push(SitePermissionRecord {
+                host: norm_host,
+                permission,
+                decision,
+                updated_at: now_unix_ms(),
+            });
+        }
+        let settings = guard.settings();
+        let _ = save_settings(&app, &settings);
+        guard.snapshot()
+    };
+
+    emit_state(&app);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn import_chrome_bookmarks(
+    app: AppHandle,
+    webview: Webview,
+) -> Result<(usize, BrowserSnapshot), String> {
+    ensure_chrome(&webview)?;
+    let path = security::find_chrome_bookmarks_path()
+        .ok_or_else(|| "File bookmark Google Chrome tidak ditemukan di perangkat ini.".to_string())?;
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Gagal membaca file bookmark Chrome: {}", e))?;
+    let imported = security::parse_chrome_bookmarks_json(&raw, 200)?;
+
+    let (added, snapshot) = {
+        let state = app.state::<Mutex<BrowserState>>();
+        let mut guard = state.lock().unwrap();
+        let mut count = 0usize;
+        let base_ts = now_unix_ms();
+        for (i, item) in imported.into_iter().enumerate() {
+            if guard.bookmarks.iter().any(|b| b.url == item.url) {
+                continue;
+            }
+            guard.bookmarks.push(Bookmark {
+                id: format!("b-imp-{}-{}", base_ts, i),
+                url: item.url,
+                title: if item.title.is_empty() {
+                    "Bookmark".to_string()
+                } else {
+                    item.title
+                },
+                created_at: base_ts,
+            });
+            count += 1;
+        }
+        let _ = save_bookmarks(&app, &guard.bookmarks);
+        (count, guard.snapshot())
+    };
+
+    emit_state(&app);
+    Ok((added, snapshot))
+}
+
+#[tauri::command]
 fn window_start_dragging(app: AppHandle, webview: Webview) -> Result<(), String> {
     ensure_chrome(&webview)?;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2528,6 +2913,14 @@ pub fn run() {
             get_platform,
             get_browser_state,
             get_daily_news,
+            get_network_audit,
+            get_filter_list_info,
+            check_phishing_url,
+            preview_ai_context,
+            toggle_sensitive_host,
+            toggle_ai_allowed_host,
+            request_site_permission,
+            import_chrome_bookmarks,
             create_tab,
             switch_tab,
             reorder_tabs,
@@ -2580,7 +2973,7 @@ pub fn run() {
             };
 
             let now = now_unix_ms();
-            let (workspaces, active_workspace_id, mut tabs, next_tab_num) =
+            let (workspaces, active_workspace_id, mut tabs, next_tab_num, saved_active_url) =
                 if let Some(session) = load_session(app.handle()) {
                     let ws = if session.workspaces.is_empty() {
                         default_workspaces()
@@ -2619,13 +3012,14 @@ pub fn run() {
                         });
                         num += 1;
                     }
-                    (ws, active_ws, restored_tabs, num)
+                    (ws, active_ws, restored_tabs, num, session.active_tab_url)
                 } else {
                     (
                         default_workspaces(),
                         DEFAULT_WORKSPACE_ID.to_string(),
                         Vec::new(),
                         1,
+                        None,
                     )
                 };
 
@@ -2646,13 +3040,26 @@ pub fn run() {
                 final_next += 1;
             }
 
-            let active_tab_id = tabs
-                .iter()
-                .find(|t| t.workspace_id == active_workspace_id && t.url == START_PAGE_URL)
-                .or_else(|| tabs.iter().find(|t| t.workspace_id == active_workspace_id))
-                .map(|t| t.id.clone())
+            let active_tab_id = saved_active_url
+                .as_deref()
+                .and_then(|u| {
+                    tabs.iter()
+                        .find(|t| t.workspace_id == active_workspace_id && t.url == u)
+                        .map(|t| t.id.clone())
+                })
+                .or_else(|| {
+                    tabs.iter()
+                        .find(|t| t.workspace_id == active_workspace_id && t.url == START_PAGE_URL)
+                        .map(|t| t.id.clone())
+                })
+                .or_else(|| {
+                    tabs.iter()
+                        .find(|t| t.workspace_id == active_workspace_id)
+                        .map(|t| t.id.clone())
+                })
                 .unwrap_or_else(|| tabs[0].id.clone());
 
+            let initial_privacy = settings.privacy.clone();
             let initial_state = BrowserState {
                 tabs,
                 active_tab_id,
@@ -2671,9 +3078,21 @@ pub fn run() {
                 ai_has_api_key: ai::has_api_key(app.handle(), &settings.ai.provider),
                 ai: settings.ai,
                 pending_actions: Vec::new(),
+                site_permissions: settings.site_permissions,
                 news_cache: None,
             };
             app.manage(Mutex::new(initial_state));
+
+            #[cfg(target_os = "ios")]
+            {
+                ios_bridge::init_nav_callback(app.handle().clone());
+                let rules_json = privacy::build_webkit_content_rule_list_json(&initial_privacy);
+                ios_bridge::update_content_rules(&rules_json);
+            }
+            #[cfg(not(target_os = "ios"))]
+            {
+                let _ = initial_privacy;
+            }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {

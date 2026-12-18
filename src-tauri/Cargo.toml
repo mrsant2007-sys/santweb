@@ -1,7 +1,7 @@
 [package]
 name = "santweb"
-version = "0.1.8"
-description = "SantWeb — Lightweight, privacy-first cross-platform browser for macOS, Windows, Linux, iOS, and Android"
+version = "1.0.0"
+description = "SantWeb — Browser Indonesia yang tenang, hemat kuota, dan transparan untuk kerja, riset, dan layanan sehari-hari"
 authors = ["SantWeb Team"]
 edition = "2021"
 
@@ -18,6 +18,8 @@ tauri = { version = "2", features = ["unstable"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros"] }
+url = "2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"

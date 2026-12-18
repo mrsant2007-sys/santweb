@@ -329,6 +329,9 @@
           <span class="m-native-hint">Memuat {extractHost(activeTab.url) || activeTab.title}...</span>
         </div>
       {:else}
+        <div class="android-preview-banner" role="note">
+          <span>Mode pratinjau Android: situs dengan X-Frame-Options/CSP mungkin tidak terbuka hingga bridge Android WebView native selesai dibangun.</span>
+        </div>
         <iframe
           class="m-frame"
           src={activeTab.url}
@@ -540,7 +543,7 @@
           </button>
           <button type="button" class="menu-item" onclick={() => openMenuAction("privacy")}>
             <span>🛡</span>
-            <span>Shield &amp; RAM ({snapshot.total_blocked})</span>
+            <span>Privacy Shield ({snapshot.total_blocked})</span>
           </button>
           <button type="button" class="menu-item" onclick={() => openMenuAction("ai")}>
             <span>✦</span>
@@ -851,6 +854,15 @@
   .m-native-hint {
     font-size: 13px;
     color: var(--text-muted);
+  }
+
+  .android-preview-banner {
+    padding: 6px 12px;
+    background: var(--warn-soft);
+    color: var(--text);
+    font-size: 11px;
+    line-height: 1.35;
+    border-bottom: 1px solid var(--warn);
   }
 
   .m-frame {

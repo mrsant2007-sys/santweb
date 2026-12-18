@@ -50,27 +50,28 @@
 
   const modKey = $derived(isMac ? "⌘" : "Ctrl+");
 
-  function extractHost(rawUrl: string): string | null {
+  function extractOrigin(rawUrl: string): { host: string; origin: string } | null {
     if (!rawUrl || rawUrl === START_PAGE_URL) return null;
     try {
       const parsed = new URL(rawUrl);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-      return parsed.hostname.toLowerCase();
+      return { host: parsed.hostname.toLowerCase(), origin: parsed.origin };
     } catch {
       return null;
     }
   }
 
-  function tabFaviconUrl(rawUrl: string): string | null {
-    const host = extractHost(rawUrl);
-    if (!host || failedFavicons[host]) return null;
-    return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(host)}`;
+  function tabFaviconUrl(tab: TabMeta): string | null {
+    if (tab.is_private) return null;
+    const info = extractOrigin(tab.url);
+    if (!info || failedFavicons[info.host]) return null;
+    return `${info.origin}/favicon.ico`;
   }
 
   function markFaviconFailed(rawUrl: string) {
-    const host = extractHost(rawUrl);
-    if (host && !failedFavicons[host]) {
-      failedFavicons = { ...failedFavicons, [host]: true };
+    const info = extractOrigin(rawUrl);
+    if (info && !failedFavicons[info.host]) {
+      failedFavicons = { ...failedFavicons, [info.host]: true };
     }
   }
 
@@ -143,7 +144,7 @@
 
   <div class="tabs-scroll" role="tablist" aria-label="Tab Browser">
     {#each tabs as tab (tab.id)}
-      {@const favicon = tabFaviconUrl(tab.url)}
+      {@const favicon = tabFaviconUrl(tab)}
       <div
         class="tab-pill"
         class:active={tab.id === activeTabId}
