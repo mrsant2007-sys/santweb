@@ -219,7 +219,19 @@ pub fn build_webkit_content_rule_list_json(settings: &PrivacySettings) -> String
         rules.push(serde_json::json!({
             "trigger": {
                 "url-filter": ".*",
-                "load-type": ["third-party"]
+                "load-type": ["third-party"],
+                "unless-domain": [
+                    "*whatsapp.com",
+                    "*whatsapp.net",
+                    "*discord.com",
+                    "*discordapp.net",
+                    "*gstatic.com",
+                    "*googleusercontent.com",
+                    "*ytimg.com",
+                    "*googlevideo.com",
+                    "*githubassets.com",
+                    "*twimg.com"
+                ]
             },
             "action": { "type": "block-cookies" }
         }));
@@ -339,10 +351,11 @@ pub fn build_shield_init_script(settings: &PrivacySettings) -> String {
           try {{
             const h = new Headers(init.headers);
             h.set('Save-Data', 'on');
-            init = Object.assign({{}}, init, {{ headers: h }});
+            const nextInit = Object.assign({{}}, init, {{ headers: h }});
+            return origFetch.call(this, input, nextInit);
           }} catch (_) {{}}
         }}
-        return origFetch.apply(this, [input, init]);
+        return origFetch.apply(this, arguments);
       }};
     }}
 
