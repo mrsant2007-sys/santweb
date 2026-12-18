@@ -39,7 +39,40 @@ const INITIAL_WIDTH: f64 = 1280.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const INITIAL_HEIGHT: f64 = 800.0;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const MAX_LIVE_WEBVIEWS: usize = 2;
+const MAX_LIVE_WEBVIEWS: usize = 12;
+
+fn is_protected_live_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    const PROTECTED_DOMAINS: &[&str] = &[
+        "discord.com",
+        "discordapp.com",
+        "meet.google.com",
+        "zoom.us",
+        "teams.microsoft.com",
+        "teams.live.com",
+        "web.whatsapp.com",
+        "web.telegram.org",
+        "app.slack.com",
+        "slack.com",
+        "meet.jit.si",
+        "whereby.com",
+        "gather.town",
+        "open.spotify.com",
+        "music.youtube.com",
+        "music.apple.com",
+        "soundcloud.com",
+        "twitch.tv",
+    ];
+    PROTECTED_DOMAINS
+        .iter()
+        .any(|d| h == *d || h.ends_with(&format!(".{}", d)))
+}
 
 const MAX_PENDING_ACTIONS: usize = 5;
 const MAX_CLOSED_TABS: usize = 20;
@@ -687,7 +720,7 @@ fn enforce_live_webview_cap(app: &AppHandle, keep_tab_id: &str) {
         let mut guard = state.lock().unwrap();
         let active_id = guard.active_tab_id.clone();
 
-        let mut live_ids: Vec<(String, bool, u64)> = guard
+        let mut live_ids: Vec<(String, bool, bool, u64)> = guard
             .tabs
             .iter()
             .filter(|t| {
@@ -695,7 +728,14 @@ fn enforce_live_webview_cap(app: &AppHandle, keep_tab_id: &str) {
                     && !t.is_hibernated
                     && app.get_webview(&t.id).is_some()
             })
-            .map(|t| (t.id.clone(), t.is_pinned, t.last_active_at))
+            .map(|t| {
+                (
+                    t.id.clone(),
+                    t.is_pinned,
+                    is_protected_live_url(&t.url),
+                    t.last_active_at,
+                )
+            })
             .collect();
 
         if live_ids.len() <= MAX_LIVE_WEBVIEWS {
@@ -703,15 +743,17 @@ fn enforce_live_webview_cap(app: &AppHandle, keep_tab_id: &str) {
         }
 
         let mut excess = live_ids.len() - MAX_LIVE_WEBVIEWS;
-        // Sort non-pinned first, then oldest last_active_at first
-        live_ids.sort_by_key(|(_, is_pinned, last_active)| (*is_pinned, *last_active));
+        // Sort non-pinned and non-protected tabs first, oldest last_active_at first
+        live_ids.sort_by_key(|(_, is_pinned, is_protected, last_active)| {
+            (*is_protected, *is_pinned, *last_active)
+        });
 
         let mut evicted = Vec::new();
-        for (id, _, _) in live_ids {
+        for (id, is_pinned, is_protected, _) in live_ids {
             if excess == 0 {
                 break;
             }
-            if id == keep_tab_id || id == active_id {
+            if id == keep_tab_id || id == active_id || is_pinned || is_protected {
                 continue;
             }
             if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == id) {
@@ -1107,6 +1149,7 @@ async fn hibernate_idle_tabs(
                 && !tab.is_pinned
                 && !tab.is_hibernated
                 && tab.url != START_PAGE_URL
+                && !is_protected_live_url(&tab.url)
                 && now.saturating_sub(tab.last_active_at) >= threshold_ms
             {
                 tab.is_hibernated = true;

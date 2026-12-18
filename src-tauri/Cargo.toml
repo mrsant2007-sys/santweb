@@ -1,6 +1,6 @@
 [package]
 name = "santweb"
-version = "0.1.2"
+version = "0.1.3"
 description = "SantWeb — Lightweight, privacy-first cross-platform browser for macOS, Windows, Linux, iOS, and Android"
 authors = ["SantWeb Team"]
 edition = "2021"

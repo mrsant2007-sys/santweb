@@ -726,7 +726,7 @@
         >
           <div class="ram-head">
             <strong>SantWeb Shield &amp; RAM</strong>
-            <span class="ram-badge">{liveTabsCount}/2 Live</span>
+            <span class="ram-badge">{liveTabsCount}/12 Live</span>
           </div>
           <div class="ram-row">
             <span>Iklan &amp; pelacak diblokir</span>
@@ -811,11 +811,11 @@
       >
         <div class="ram-head">
           <strong>RAM Saver Aktif</strong>
-          <span class="ram-badge">Max 2 Live</span>
+          <span class="ram-badge">Max 12 Live</span>
         </div>
         <div class="ram-row">
           <span>WebView aktif di RAM</span>
-          <strong>{liveTabsCount} / 2</strong>
+          <strong>{liveTabsCount} / 12</strong>
         </div>
         <div class="ram-row">
           <span>Tab dihibernasi (0 MB)</span>

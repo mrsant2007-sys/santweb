@@ -327,7 +327,7 @@
       {:else if panel === "privacy"}
         <div class="stat-grid">
           <div class="stat-card">
-            <span class="stat-num">{liveWebviewCount} / 2</span>
+            <span class="stat-num">{liveWebviewCount} / 12</span>
             <span class="stat-lbl">WebView Aktif</span>
           </div>
           <div class="stat-card">

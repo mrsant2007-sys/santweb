@@ -65,7 +65,7 @@ fn default_theme() -> String {
 }
 
 fn default_hibernation_minutes() -> u32 {
-    3
+    30
 }
 
 fn default_ai_provider() -> String {
