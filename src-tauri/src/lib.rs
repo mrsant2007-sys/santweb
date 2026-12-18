@@ -82,11 +82,11 @@ mod macos_media {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    static SCREEN_PROMPTED: AtomicBool = AtomicBool::new(false);
+    static MEDIA_PROMPTED: AtomicBool = AtomicBool::new(false);
 
     extern "C" {
         fn santweb_macos_configure_webview(wkwebview_ptr: *mut c_void);
-        fn santweb_macos_request_screen_capture_access();
+        fn santweb_macos_request_media_permissions();
     }
 
     pub fn configure_webview(wkwebview_ptr: *mut c_void) {
@@ -96,9 +96,9 @@ mod macos_media {
     }
 
     pub fn request_screen_capture_if_needed() {
-        if !SCREEN_PROMPTED.swap(true, Ordering::SeqCst) {
+        if !MEDIA_PROMPTED.swap(true, Ordering::SeqCst) {
             unsafe {
-                santweb_macos_request_screen_capture_access();
+                santweb_macos_request_media_permissions();
             }
         }
     }

@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <WebKit/WebKit.h>
 
@@ -28,7 +29,25 @@ void santweb_macos_configure_webview(void *wkwebview_ptr) {
     }
 }
 
-void santweb_macos_request_screen_capture_access(void) {
+void santweb_macos_request_media_permissions(void) {
+    AVAuthorizationStatus audioStatus =
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (audioStatus == AVAuthorizationStatusNotDetermined) {
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
+                                 completionHandler:^(BOOL granted) {
+                                     (void)granted;
+                                 }];
+    }
+
+    AVAuthorizationStatus videoStatus =
+        [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    if (videoStatus == AVAuthorizationStatusNotDetermined) {
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo
+                                 completionHandler:^(BOOL granted) {
+                                     (void)granted;
+                                 }];
+    }
+
     if (!CGPreflightScreenCaptureAccess()) {
         CGRequestScreenCaptureAccess();
     }

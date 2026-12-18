@@ -15,6 +15,7 @@ fn main() {
             .file("macos_media.m")
             .flag("-fobjc-arc")
             .compile("santweb_macos_media");
+        println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=WebKit");
         println!("cargo:rustc-link-lib=framework=Foundation");
