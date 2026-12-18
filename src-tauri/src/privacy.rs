@@ -194,7 +194,7 @@ pub fn build_webkit_content_rule_list_json(settings: &PrivacySettings) -> String
             let escaped = escape_regex_domain(domain);
             rules.push(serde_json::json!({
                 "trigger": {
-                    "url-filter": format!("{}([^/]+\\.)?{}([:/]|$)", scheme_prefix, escaped),
+                    "url-filter": format!("{}([^/]+\\.)?{}[:/]", scheme_prefix, escaped),
                     "load-type": ["third-party"]
                 },
                 "action": { "type": "block" }
@@ -207,7 +207,7 @@ pub fn build_webkit_content_rule_list_json(settings: &PrivacySettings) -> String
             let escaped = escape_regex_domain(domain);
             rules.push(serde_json::json!({
                 "trigger": {
-                    "url-filter": format!("{}([^/]+\\.)?{}([:/]|$)", scheme_prefix, escaped),
+                    "url-filter": format!("{}([^/]+\\.)?{}[:/]", scheme_prefix, escaped),
                     "load-type": ["third-party"]
                 },
                 "action": { "type": "block" }
@@ -228,7 +228,8 @@ pub fn build_webkit_content_rule_list_json(settings: &PrivacySettings) -> String
     if settings.https_only {
         rules.push(serde_json::json!({
             "trigger": {
-                "url-filter": concat!("^http", "://(?!(localhost|127\\.0\\.0\\.1)(:|/|$)).*")
+                "url-filter": concat!("^http", "://.*"),
+                "unless-domain": ["localhost", "127.0.0.1"]
             },
             "action": { "type": "make-https" }
         }));
@@ -248,7 +249,7 @@ pub fn build_webkit_content_rule_list_json(settings: &PrivacySettings) -> String
         rules.push(serde_json::json!({
             "trigger": {
                 "url-filter": ".*",
-                "if-top-url": [format!("{}([^/]+\\.)?{}([:/]|$)", scheme_prefix, escaped)]
+                "if-top-url": [format!("{}([^/]+\\.)?{}[:/]", scheme_prefix, escaped)]
             },
             "action": { "type": "ignore-previous-rules" }
         }));
@@ -458,6 +459,8 @@ mod tests {
         assert!(rules
             .iter()
             .any(|r| r["action"]["type"] == "ignore-previous-rules"));
+        assert!(!json_str.contains('|'));
+        assert!(!json_str.contains("(?"));
     }
 
     #[test]
